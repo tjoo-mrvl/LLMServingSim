@@ -122,8 +122,17 @@ scenario `session_output` runs it.
 
 ## Building your own agentic workload
 
-There's no bundled generator for agentic format, chain extraction
-depends on your data source. The pattern:
+**From a live harness** (BFCL, OSWorld), use the capture path: run the
+harness against `python -m bench serve`, which records every call with
+its exact token ids, then
+`python -m workloads.generators capture --capture-dir <run> --output <file>`.
+The converter takes the wait between calls from the engine's own
+timestamps and each session's setup and teardown from the harness's task
+log. See **[Bench CLI → `bench serve`](/docs/reference/bench-cli#python--m-bench-serve)**
+and the `capture` section of `workloads/README.md`.
+
+For any other source there is no bundled generator for the agentic
+format; chain extraction depends on your data. The pattern:
 
 1. **Extract sessions from your trace source.** For SWE-bench, that's
    one session per problem; for browser-agent traces, one session per

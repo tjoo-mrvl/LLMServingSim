@@ -13,4 +13,6 @@ Produces JSONL workloads in the format the simulator expects:
 Each generator is invoked via ``python -m workloads.generators <name> ...``.
 Currently shipped:
     sharegpt   ShareGPT conversations -> sim workload, configurable rate/limit/seed
+    capture    a ``python -m bench serve`` capture -> agentic session workload
+               (exact token ids, measured or fixed tool waits, setup/teardown)
 """

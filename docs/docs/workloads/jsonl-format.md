@@ -84,6 +84,7 @@ this dependency chain:
 | `tool_duration_ns` | int | optional (default `0`) | Time to wait **after** this call completes before the next sub-request becomes eligible. Read with `.get(..., 0)`, so omitting it means the next call is released immediately |
 | `input_tok_ids` | list&lt;int&gt; | optional | Same as flat format |
 | `output_tok_ids` | list&lt;int&gt; | optional | Same as flat format |
+| `measured_tool_duration_ns`, `capture_request_id` | int, string | optional | Written by `python -m workloads.generators capture`: the wait the harness really spent, kept when `tool_duration_ns` holds a fixed one instead, and the engine request id of the captured call. **Ignored by the simulator**, as are the session-level `measured_setup_ns` and `measured_teardown_ns` |
 
 The last sub-request's `tool_duration_ns` is read but has no effect —
 there is no next call to release — so setting it to `0` is convention

@@ -10,6 +10,26 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Added
 
+- `python -m workloads.generators capture` turns a `bench serve` capture into the
+  agentic workload the simulator replays: one line per task, its calls in order with
+  their exact token ids, and the wait between them. The wait after call *j* is the
+  engine gap, call *j+1*'s arrival at the engine minus call *j*'s last token on the
+  engine clock (the timestamps `bench validate` uses), so it holds everything the
+  simulator does not model between two calls: the response, the harness, the tool,
+  the next request. Each session's `setup_ns` and `teardown_ns` come from the
+  harness's task log (`{"session_id", "start_wall", "end_wall"}` per line).
+  `--tool-gap osworld-fixed` replaces the measured waits with OSWorld's own fixed ones
+  (3 s between calls, 60 s after the VM resets, 20 s before scoring) for runs whose
+  tool time is not realistic, such as OSWorld's VMs under software emulation; the
+  measured waits stay beside them (`measured_tool_duration_ns`, `measured_setup_ns`,
+  `measured_teardown_ns`), so switching needs no new capture. It refuses overlapping
+  calls within a session, ids that do not match the counts, and an existing output
+  file; it drops a session with a call that did not finish, because a missing call
+  would break its chain, and reports what it dropped and how many calls ended at
+  their `max_tokens` cap. It needs neither a tokenizer nor vLLM. On a real capture
+  of Qwen3-1.7B the simulator reproduced vLLM's prefix-cache hits exactly. See
+  [Agentic sessions](https://llmservingsim.ai/docs/workloads/agentic-sessions#building-your-own-agentic-workload).
+
 - `python -m bench serve` captures what a live agent harness does to vLLM. BFCL
   and OSWorld are Python programs that talk to an OpenAI-compatible server and
   choose each request from the last answer, so their traffic cannot be replayed

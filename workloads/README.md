@@ -12,7 +12,8 @@ workloads/
 ├── *.jsonl                    workload files (flat or agentic; see Format)
 ├── generators/                JSONL generators
 │   ├── __main__.py            python -m workloads.generators <name> ...
-│   └── sharegpt.py            multi-turn ShareGPT parser (tokenizer + optional vLLM)
+│   ├── sharegpt.py            multi-turn ShareGPT parser (tokenizer + optional vLLM)
+│   └── capture.py             bench serve capture -> agentic sessions (no tokenizer, no vLLM)
 └── examples/                  ready-to-edit per-model invocation templates
     ├── gen-llama-3.1-8b.sh
     ├── gen-qwen3-30b-a3b.sh
@@ -97,10 +98,11 @@ executions.
 | --- | --- | --- | --- | --- | --- |
 | `swe-bench-qwen3-30b-a3b-50-sps0.2.jsonl` | 50 | 765 | 15.3 | 0.2 | Qwen3-30B-A3B |
 
-**There is no SWE-bench generator.** `workloads.generators` has exactly one
-subcommand, `sharegpt`; this file was produced out of band and committed. To
-build your own agentic workload, emit the JSONL directly — the schema is above,
-and the format reference is
+**There is no SWE-bench generator**; this file was produced out of band and
+committed. Sessions captured from a live harness (BFCL, OSWorld) come from
+`python -m workloads.generators capture`, described below. To build any other
+agentic workload, emit the JSONL directly — the schema is above, and the format
+reference is
 [Workloads → JSONL format](https://llmservingsim.ai/docs/workloads/jsonl-format).
 
 ### Other
@@ -182,3 +184,46 @@ Full flag reference:
 To create a workload manually, write JSON objects to a `.jsonl` file
 following the format above and pass the file path via `--dataset` to
 `python -m serving` or `python -m bench run`.
+
+### From a live harness: `capture`
+
+`python -m workloads.generators capture` turns what `python -m bench serve`
+recorded while a harness (BFCL, OSWorld) ran into an agentic workload: one line
+per task, its calls in order with their exact token ids, and the wait the harness
+spent between them. It needs neither a tokenizer nor vLLM, so it runs in the
+simulator environment.
+
+```bash
+python -m workloads.generators capture --capture-dir bench/results/bfcl-multi-turn \
+    --output workloads/bfcl-multi-turn.jsonl
+```
+
+The wait after call *j* is the **engine gap**: call *j+1*'s arrival at the engine
+minus call *j*'s last token, both on the engine clock (the timestamps `bench
+validate` uses; their offset is estimated as `bench validate` does). It holds
+everything between the two calls that the simulator does not model: the response
+travelling back, the harness parsing it, the tool running, the next request
+travelling out. Setup and teardown come from the harness's own task log, one JSON
+line per task, `{"session_id", "start_wall", "end_wall"}` in wall-clock seconds
+(`--task-log`, default `<capture-dir>/tasks.jsonl`): setup is the first call's
+arrival minus `start_wall`, teardown `end_wall` minus the last call's completion.
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `--capture-dir` | required | a `bench serve` output directory |
+| `--output` | required | refused if it exists, unless `--force` |
+| `--task-log` | `<capture-dir>/tasks.jsonl` if present | without one, sessions have no `setup_ns` / `teardown_ns` |
+| `--tool-gap` | `measured` | `osworld-fixed` replaces the measured waits with OSWorld's own: `--osworld-step-wait-s` (3) between calls, `--osworld-setup-wait-s` (60) before the first, `--osworld-teardown-wait-s` (20) after the last. Use it where tool time is not realistic, such as OSWorld's VMs under software emulation without KVM |
+| `--clock-skew-ms` | `5` | a measured gap this far below zero is clock-alignment noise and becomes 0; a larger negative gap is an error |
+
+The measured values are always kept beside the ones used
+(`measured_tool_duration_ns`, `measured_setup_ns`, `measured_teardown_ns`), so
+switching modes needs no new capture. Each call also carries its
+`capture_request_id`. The simulator ignores these extra fields.
+
+The converter refuses a capture whose sessions overlap (one session id used by
+concurrent calls, or clocks that do not line up). A session with a call that did
+not finish (the client went away, or an error) is **dropped whole**, because a
+missing call would break its chain; the dropped sessions and calls without an
+`X-Session-ID` are listed in its report, which also counts the calls that ended at
+their `max_tokens` cap rather than by the model stopping.
