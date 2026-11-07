@@ -84,6 +84,12 @@ LLMServingSim/
 │   │   ├── session_report.py   # paired per-call / per-session section for session workloads
 │   │   ├── plots.py            # throughput / running-waiting / latency-CDF plot helpers
 │   │   └── logger.py           # Rich-based logger + stdio capture
+│   ├── harness/                # launchers that run BFCL and OSWorld against bench serve
+│   │   ├── common.py           # session context, tasks.jsonl and harness.json writers
+│   │   ├── bfcl.py             # bfcl generate with a session header on every call
+│   │   ├── osworld.py          # an OSWorld run script with the same, plus the QEMU switch
+│   │   ├── qemu_provider.py    # OSWorld VM provider that runs QEMU directly
+│   │   └── setup.sh            # creates the pinned BFCL / OSWorld environments
 │   ├── results/                # output: bench/results/<run_id>/ (gitignored)
 │   ├── examples/               # committed end-to-end runs, keyed <hardware>/<model>/
 │   │   ├── <hw>/<model>/config.json   # the cluster config the example runs
@@ -3246,12 +3252,37 @@ full output ids. Do not move the recorder to the HTTP layer: ids and the session
 would have to be re-derived. `requests.jsonl` keeps `bench run`'s schema so
 `bench validate` reads a capture unchanged. `--record-steps` needs vLLM's
 `enable_logging_iteration_details`, an engine-configuration change, so it is opt-in
-and its latencies are compared with and without it. Routed experts are refused for
+(an A/B on a fixed greedy load showed no change beyond run-to-run spread). Its
+`elapsed_ms` is the engine core's wait for the step's model result, not the step's
+period: it excludes `schedule()` and `update_from_output`, and under async
+scheduling the wait starts after the next batch is submitted. Routed experts are refused for
 captures: their size and their handling of prefix-cached tokens are not settled. A
 call whose client went away is `status: aborted` with the ids generated so far; a
 converter must not treat it as a finished call. Shutdown is SIGINT/SIGTERM, which
 vLLM's `serve_http` turns into an engine drain; `meta.json` is written after it, from
 snapshots taken before serving.
+
+`bench/harness/` runs the two harnesses against it without forking either. Each launcher
+patches the installed harness in memory and then runs its real command line: BFCL
+(`bfcl-eval`, pinned in `setup.sh`) through `OSSHandler.inference` (one task per worker
+thread, the task is the BFCL test id) and `openai`'s `Completions.create` (the one call
+every local handler makes); OSWorld (a pinned checkout, not a package) by running its
+script as `__main__` after patching `lib_run_single.run_single_example`,
+`PromptAgent.call_llm` and, with `--qemu`, `create_vm_manager_and_provider`. Patch the
+class or module attribute, never a copy of the harness: a harness upgrade is a pin bump
+in `setup.sh` plus a rerun of the checks below. The session id is the harness's task id
+and the call number is the order calls reach the engine, so a task's calls must stay
+sequential (both harnesses' are). `tasks.jsonl` and `harness.json` are created
+exclusively next to `calls.jsonl`. OSWorld's agent reaches `OPENAI_BASE_URL` only when
+the model name starts with `gpt`, so the launcher rewrites the name sent
+(`--served-model-name`); it maps a null reply to the empty one, as OSWorld's own
+`predict` handles. The QEMU provider replaces the `docker` provider because the vLLM
+container is itself a container with no `/dev/kvm`; it keeps the image, ports and
+clean-guest-per-start semantics. What a change here must keep: BFCL's logged
+`input_token_count` and `output_token_count` equal the capture's id counts for every
+call (checked on five tasks), and every call carries a session id and a call index
+(`tasks.jsonl` records the calls each task made; zero for an `ok` task means a bypassed
+wrapper). OSWorld's real image has not been booted by this provider yet.
 
 `bench/core/kv_cache_metadata.py` observes native READY payloads only during the
 standalone synchronous constructor. Restore the callback before decoding or

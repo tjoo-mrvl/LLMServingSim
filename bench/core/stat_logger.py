@@ -50,7 +50,7 @@ class _Step:
     num_ctx_tokens: int
     num_generation_requests: int
     num_generation_tokens: int
-    elapsed_ms: float           # as vLLM measures it (SchedulerIterationDetails)
+    elapsed_ms: float           # the core's wait for the step's model result
     num_running: int
     num_waiting: int
     kv_cache_pct: float

@@ -23,6 +23,12 @@ bench/                         Python package: python -m bench
 │   ├── session_report.py       paired per-call / per-session section for session workloads
 │   ├── plots.py                throughput / running-waiting / latency-CDF helpers
 │   └── logger.py               Rich-based logger + stdio capture
+├── harness/                    launchers that run BFCL and OSWorld against bench serve
+│   ├── common.py               session context, tasks.jsonl and harness.json writers
+│   ├── bfcl.py                 bfcl generate with a session header on every call
+│   ├── osworld.py              an OSWorld run script with the same, plus the QEMU switch
+│   ├── qemu_provider.py        OSWorld VM provider that runs QEMU directly
+│   └── setup.sh                creates the pinned BFCL / OSWorld environments
 ├── bench.sh                    python -m bench run wrapper
 ├── validate.sh                 python -m bench validate wrapper
 ├── examples/                   canonical end-to-end runs (committed artifacts)
@@ -252,9 +258,88 @@ Each `calls.jsonl` line:
 
 Prompt token counts agree with the `usage.prompt_tokens` the client receives.
 `steps.jsonl` has vLLM's `SchedulerIterationDetails` per step (iteration index,
-prefill and decode requests and tokens, `elapsed_ms` as vLLM measures it) with
-the running/waiting/KV state at that step. It depends on vLLM's launcher modules
-(`vllm.entrypoints.launchers`), which are internal to 0.31.
+prefill and decode requests and tokens, `elapsed_ms`) with the running/waiting/KV
+state at that step. `elapsed_ms` is how long the engine core waited for that
+step's model result (`core.py`, `capture_iteration_details`): it leaves out
+`schedule()` and `update_from_output`, and with async scheduling the wait starts
+after the next batch has been submitted, so it can be shorter than the batch's
+device time. Consecutive records are `elapsed_ms` plus a nearly constant
+scheduling and output-processing time apart (2.2 ms on average for Qwen3-1.7B on
+an A10G). `--record-steps` on or off moved the wall time of a fixed greedy
+load by less than its run-to-run spread (27.7 to 28.0 s, two runs each). `bench
+serve` depends on vLLM's launcher modules (`vllm.entrypoints.launchers`), which
+are internal to 0.31.
+
+### Run BFCL and OSWorld against it: `bench/harness`
+
+BFCL and OSWorld are installed unmodified, each in its own environment, and started
+through a launcher here instead of their own command. The launcher patches the
+harness in memory and then runs its real command line, so a harness upgrade is a
+version bump in `setup.sh`, not a fork to rebase. It adds what the capture cannot see
+itself: `X-Session-ID` (the task id) and `X-Request-Id` (the task id and call number)
+on every request, `tasks.jsonl` (each task's start and end wall-clock time, from which
+`capture` derives a session's setup and teardown) and `harness.json` (the harness
+version and arguments). Both are written next to `calls.jsonl`, exclusively, so a
+second run needs its own directory.
+
+```bash
+bench/harness/setup.sh bfcl        # or osworld; .venv-harness/<name>, pinned versions
+
+# BFCL: any local handler, any category. The server must be served under the id BFCL
+# sends (deepseek-ai/DeepSeek-R1, Qwen/Qwen3-1.7B); BFCL's own flags follow `--`.
+.venv-harness/bfcl/bin/python -m bench.harness.bfcl \
+    --tasks-log bench/results/bfcl-multi-turn/tasks.jsonl --server-url http://localhost:8000/v1 -- \
+    generate --model deepseek-ai/DeepSeek-R1 --test-category multi_turn \
+    --temperature 0.6 --skip-server-setup --num-threads 100
+
+# OSWorld: its run script and flags follow `--`.
+.venv-harness/osworld/bin/python -m bench.harness.osworld \
+    --osworld-dir .venv-harness/OSWorld --tasks-log bench/results/osworld-calc/tasks.jsonl \
+    --server-url http://localhost:8000/v1 --served-model-name deepseek-ai/DeepSeek-R1 --qemu -- \
+    scripts/python/run_multienv.py --num_envs 8 --model gpt-deepseek-r1 --provider_name docker \
+    --observation_type a11y_tree --domain libreoffice_calc --sleep_after_execution 3 \
+    --temperature 0.6 --top_p 0.95 --max_tokens 32768
+```
+
+**BFCL.** The OSS handlers answer every turn with one `completions.create`, and BFCL
+runs one task per worker thread, so two class-level wrappers cover every local
+handler: `OSSHandler.inference` opens the task (the BFCL test id) and
+`Completions.create` adds the headers. Prompts, sampling, the 4096-token output cap
+and the 100-thread default are BFCL's own. `bfcl-eval` imports `soundfile` without
+declaring it; `setup.sh` installs it. BFCL sends the model id from its registry, or
+`--local-model-path` when that is given, so serve under that name (`--served-model-name`
+takes several). A `.env` in the BFCL project root (`--project-root`, default
+`<tasks-log dir>/bfcl-project`) overrides the shell's variables; `web_search` needs
+`SERPAPI_API_KEY` in either. On five `multi_turn_base` tasks with Qwen3-1.7B the
+captured prompt and output lengths equalled BFCL's own logged `input_token_count` and
+`output_token_count` for every call.
+
+**OSWorld.** The run script is executed unchanged, as `__main__`, in OSWorld's
+directory (its worker processes are forked, so a different start method is refused),
+after three patches: `lib_run_single.run_single_example` opens the task (the example
+id); `PromptAgent.call_llm` posts with the headers (OSWorld's agent honours
+`OPENAI_BASE_URL` only for a model whose name starts with `gpt`, hence `--model gpt-...`;
+`--served-model-name` puts the real name in the request) and turns a null reply, which
+R1's reasoning parser leaves when a reply ends inside its thinking, into the empty one
+OSWorld's `predict` already handles; with `--qemu`, the `docker` provider becomes
+`qemu_provider`. Sampling, observation type, history length and step limit are OSWorld's
+own flags. `--sleep_after_execution` is OSWorld's wait after each action and is part of
+every measured gap (OSWorld's own default is 0; 3 is the value the simulator's
+`--tool-gap osworld-fixed` assumes).
+
+**The QEMU provider** runs `qemu-system-x86_64` directly, one copy-on-write overlay per
+VM on the shared, never-written `Ubuntu.qcow2` that OSWorld's own manager downloads, with
+user-mode networking forwarding the guest's 5000 (server), 9222 (Chrome) and 8080 (VLC);
+there is no container runtime and no KVM requirement. Without `/dev/kvm` the guest runs
+under software emulation, slowly, and the boot timeout is 1800 s instead of 300 (see the
+module docstring for `OSWORLD_QEMU_CPUS`, `_MEM`, `_ACCEL`, `_BOOT_TIMEOUT`, `_DIR`,
+`_BIN`). The image is 11.4 GiB zipped and 22.8 GiB unpacked, in `docker_vm_data/` under
+the OSWorld directory; the unpack needs both on disk at once. Exercised so far: the
+command line, port binding, readiness timeout and cleanup under software emulation
+with QEMU 6.2 on an empty disk, and three providers starting at once on distinct ports.
+Not yet exercised: booting the OSWorld image itself. Its boot time, and whether
+OSWorld's own setup timeouts hold under emulation, are unknown until a capture runs.
+The VM time is not what the simulator is given: OSWorld's waits are fixed there.
 
 ### Compare recorded results: `bench validate`
 

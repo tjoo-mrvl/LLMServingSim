@@ -88,6 +88,24 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   Depends on vLLM 0.31's `vllm.entrypoints.launchers` modules, which are internal.
   See [Bench CLI → `bench serve`](https://llmservingsim.ai/docs/reference/bench-cli#python--m-bench-serve).
 
+- `bench/harness` runs BFCL and OSWorld against `bench serve` without forking either:
+  `python -m bench.harness.bfcl` and `python -m bench.harness.osworld` patch the
+  installed harness in memory, then run its real command line (BFCL's `generate`,
+  OSWorld's `run_multienv.py`), so every request carries `X-Session-ID` (the task id)
+  and `X-Request-Id`, and each run writes `tasks.jsonl` (task start and end, which the
+  `capture` converter turns into a session's setup and teardown) and `harness.json`
+  (harness version and arguments). `bench/harness/setup.sh bfcl|osworld` creates the
+  pinned environments (`bfcl-eval` 2026.3.23; OSWorld at one commit). BFCL works for any
+  local handler and category: on five `multi_turn_base` tasks with Qwen3-1.7B the
+  captured prompt and output lengths equalled BFCL's own logged token counts for every
+  call, and the simulator reproduced vLLM's cached tokens for all 68 calls. For OSWorld,
+  `--qemu` replaces the `docker` provider with one that runs QEMU directly (no container
+  runtime, no `/dev/kvm` needed, software emulation without it); booting OSWorld's image
+  under it has not been exercised yet. `--record-steps` was A/B-tested on a fixed greedy
+  load: no change beyond run-to-run spread; its `elapsed_ms` is the engine core's wait for
+  the step's model result. See
+  [Bench CLI → harness launchers](https://llmservingsim.ai/docs/reference/bench-cli#harness-launchers-benchharness).
+
 - Six `long_wait*` regression scenarios in `serving/validate.sh` pin the idle clock:
   three sessions whose tool waits (0.3 to 4.1 s, none a multiple of 1 ms) leave
   every instance idle, and two flat requests 0.4 ms apart that arrive long after

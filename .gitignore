@@ -12,6 +12,9 @@ __pycache__/
 # Ignore bench results
 bench/results/
 
+# Harness environments (bench/harness/setup.sh): BFCL, OSWorld and its VM image
+.venv-harness/
+
 # Synchronization only; profile metadata lives in meta.yaml.
 profiler/perf/**/.meta.lock
 

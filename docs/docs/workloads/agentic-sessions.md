@@ -123,7 +123,9 @@ scenario `session_output` runs it.
 ## Building your own agentic workload
 
 **From a live harness** (BFCL, OSWorld), use the capture path: run the
-harness against `python -m bench serve`, which records every call with
+harness, through its launcher in `bench/harness` (session headers and a task
+log, see [Bench CLI → harness launchers](/docs/reference/bench-cli#harness-launchers-benchharness)),
+against `python -m bench serve`, which records every call with
 its exact token ids, then
 `python -m workloads.generators capture --capture-dir <run> --output <file>`.
 The converter takes the wait between calls from the engine's own

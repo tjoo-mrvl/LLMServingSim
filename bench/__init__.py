@@ -28,6 +28,10 @@ Module map:
         session_report.py       paired per-call / per-session Sessions section
         plots.py                throughput / running-waiting / latency-CDF helpers
         logger.py               Rich-based logger + stdio capture
+    harness/                    launchers that run BFCL and OSWorld against bench serve
+        bfcl.py, osworld.py     session headers and a task log around the harness's own CLI
+        qemu_provider.py        OSWorld VM provider that runs QEMU directly
+        setup.sh                the pinned harness environments
     bench.sh                    host-side ``python -m bench run`` wrapper
     validate.sh                 host-side ``python -m bench validate`` wrapper
     results/                    output: bench/results/<run_id>/

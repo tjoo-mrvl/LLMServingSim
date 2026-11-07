@@ -312,9 +312,79 @@ interface); use `--host 127.0.0.1` when the harness runs in the same container.
 Each line is written as its call finishes, so a killed run keeps what it had
 and the token ids are not held in memory. `steps.jsonl` has vLLM's
 `SchedulerIterationDetails` per step (iteration index, prefill and decode requests
-and tokens, `elapsed_ms` as vLLM measures it) with the running/waiting/KV state
-at that step. `bench serve` depends on vLLM's `vllm.entrypoints.launchers`
+and tokens, `elapsed_ms`) with the running/waiting/KV state at that step.
+`elapsed_ms` is how long the engine core waited for the step's model result: it
+leaves out scheduling and output processing, and with async scheduling it can be
+shorter than the batch's device time. On a fixed load, `--record-steps` on or off
+changed the wall time by less than the run-to-run spread. `bench serve` depends on vLLM's `vllm.entrypoints.launchers`
 modules, which are internal to 0.31 and move between releases.
+
+## Harness launchers: `bench.harness`
+
+BFCL and OSWorld run unmodified, each in its own pinned environment
+(`bench/harness/setup.sh bfcl|osworld`, under `.venv-harness/`). Their launchers
+patch the harness in memory and then run its real command line, so every request
+carries `X-Session-ID` (the task id) and `X-Request-Id` (the task id and call
+number), and the run writes `tasks.jsonl` (one line per task: `session_id`,
+`start_wall`, `end_wall`, calls made, `status`) and `harness.json` (harness version,
+arguments) next to `calls.jsonl`. Both files are created exclusively. The converter
+`python -m workloads.generators capture` reads `tasks.jsonl` for a session's setup
+and teardown. Run from the repository root; the harness's own arguments follow `--`.
+
+```bash
+.venv-harness/bfcl/bin/python -m bench.harness.bfcl \
+    --tasks-log bench/results/bfcl-multi-turn/tasks.jsonl \
+    --server-url http://localhost:8000/v1 -- \
+    generate --model deepseek-ai/DeepSeek-R1 --test-category multi_turn \
+    --temperature 0.6 --skip-server-setup --num-threads 100
+
+.venv-harness/osworld/bin/python -m bench.harness.osworld \
+    --osworld-dir .venv-harness/OSWorld --tasks-log bench/results/osworld-calc/tasks.jsonl \
+    --server-url http://localhost:8000/v1 --served-model-name deepseek-ai/DeepSeek-R1 --qemu -- \
+    scripts/python/run_multienv.py --num_envs 8 --model gpt-deepseek-r1 --provider_name docker \
+    --observation_type a11y_tree --domain libreoffice_calc --sleep_after_execution 3 \
+    --temperature 0.6 --top_p 0.95 --max_tokens 32768
+```
+
+| Launcher flag | Applies to | Notes |
+| --- | --- | --- |
+| `--tasks-log` | both | Required. A new file; put it in the `bench serve` output directory. `harness.json` is written beside it |
+| `--server-url` | both | The `bench serve` endpoint. BFCL: sets `REMOTE_OPENAI_BASE_URL`; OSWorld: `OPENAI_BASE_URL`. Without it the harness's own variables apply |
+| `--project-root` | `bfcl` | BFCL's `result/`, `score/` and `.env` directory (`BFCL_PROJECT_ROOT`). Default: `$BFCL_PROJECT_ROOT`, else `<tasks-log dir>/bfcl-project` |
+| `--osworld-dir` | `osworld` | Required. The OSWorld checkout; the script runs in it |
+| `--served-model-name` | `osworld` | The model name to send instead of OSWorld's `--model` |
+| `--qemu` | `osworld` | Replace the `docker` provider with `bench.harness.qemu_provider` |
+
+**BFCL.** One class-level wrapper opens the task (`OSSHandler.inference`, one task per
+worker thread) and one adds the headers (`Completions.create`, the call every local
+handler makes), so it works for any local handler and category. Prompts, sampling,
+the 4096-token output cap and the 100-thread default stay BFCL's. BFCL sends the model
+id of its registry (or the path given to `--local-model-path`): serve under that name.
+`web_search` needs `SERPAPI_API_KEY`, in the shell or in the `.env` of the project
+root, which BFCL loads with `override=True`. The launcher warns when a task made no
+call through the wrapper, which means a handler that does not use `completions.create`.
+
+**OSWorld.** The script runs as `__main__` after three patches that its forked worker
+processes inherit: the task wrapper (`lib_run_single.run_single_example`, the example
+id is the session), the headers and the null-reply mapping on `PromptAgent.call_llm`,
+and, with `--qemu`, the provider swap. OSWorld's agent honours `OPENAI_BASE_URL`
+only for a model name starting with `gpt`, hence `--model gpt-...` with
+`--served-model-name` for the real name. `--sleep_after_execution` is part of every
+measured gap; OSWorld's default is 0, and 3 is what `--tool-gap osworld-fixed`
+assumes.
+
+**`qemu_provider`** starts `qemu-system-x86_64` for each VM on a copy-on-write overlay
+of the shared `Ubuntu.qcow2` that OSWorld's own manager downloads (11.4 GiB zipped,
+22.8 GiB unpacked, in `docker_vm_data/` of the OSWorld directory; unpacking needs
+both). Networking is QEMU's user mode, forwarding the guest's ports 5000 (server),
+9222 (Chrome) and 8080 (VLC), so it needs neither a container runtime nor
+`NET_ADMIN`. It uses KVM when `/dev/kvm` is usable and software emulation otherwise
+(boot timeout 300 s and 1800 s). Settings come from `OSWORLD_QEMU_CPUS` (4),
+`OSWORLD_QEMU_MEM` (4G), `OSWORLD_QEMU_ACCEL` (`auto`, `kvm`, `tcg`),
+`OSWORLD_QEMU_BOOT_TIMEOUT`, `OSWORLD_QEMU_DIR` and `OSWORLD_QEMU_BIN`. Booting the
+OSWorld image under it has not been exercised yet; the launch, port allocation for
+several VMs at once, readiness timeout and cleanup have, on an empty disk under
+software emulation.
 
 ## `python -m bench validate`
 

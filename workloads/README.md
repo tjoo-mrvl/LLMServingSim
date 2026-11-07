@@ -207,6 +207,9 @@ travelling out. Setup and teardown come from the harness's own task log, one JSO
 line per task, `{"session_id", "start_wall", "end_wall"}` in wall-clock seconds
 (`--task-log`, default `<capture-dir>/tasks.jsonl`): setup is the first call's
 arrival minus `start_wall`, teardown `end_wall` minus the last call's completion.
+The launchers in `bench/harness` write that log (and the session headers the
+capture files calls under); see the
+[bench README](../bench/README.md#run-bfcl-and-osworld-against-it-benchharness).
 
 | Flag | Default | Notes |
 | --- | --- | --- |
