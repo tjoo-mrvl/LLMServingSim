@@ -77,7 +77,7 @@ MINI=workloads/agentic-mini.jsonl
 # For behaviour a total clock cannot show -- columns, labels, summaries. The run
 # is given --output and --session-output under LOG_DIR; the digests are stored
 # in the baselines file next to the clocks.
-DIGESTED=(session_output)
+DIGESTED=(session_output closed_loop)
 
 # name|args. example_trace.jsonl is 2-22 token prompts, so it exercises control
 # flow cheaply but never fills the KV cache or makes DP members drain unevenly;
@@ -178,6 +178,11 @@ SCENARIOS=(
     # session columns or the per-session summary, so this scenario is DIGESTED:
     # both output files are md5-checked as well.
     "session_output|--cluster-config $C/single_node_single_instance.json --dataset $MINI"
+    # Closed loop: the four sessions through two slots (--num-reqs 4 leaves out
+    # the flat request, which closed loop refuses). A waiting session starts at
+    # the previous end + teardown_ns + its own setup_ns, so the clock moves if the
+    # feature is reverted, and the session digest pins those exact start times.
+    "closed_loop|--cluster-config $C/single_node_single_instance.json --dataset $MINI --num-reqs 4 --max-concurrent-sessions 2"
 
     # --- modern model families. Everything above runs Llama-3.1-8B/70B,
     # --- Qwen3-30B-A3B or Qwen3-32B, so none of it touches linear attention,

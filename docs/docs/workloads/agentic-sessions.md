@@ -187,6 +187,45 @@ The bundled SWE-bench file uses `sps=0.2`. With 50 sessions arriving
 over 250 simulator-seconds and each running ~60 seconds, you get
 ~12 sessions active concurrently, a realistic load.
 
+## Closed-loop sessions
+
+By default sessions start at their recorded `arrival_time_ns`: an
+**open loop**. That is exact only while the simulator runs at the speed
+of the system the times were recorded on. A benchmark harness does not
+work that way. BFCL runs a fixed number of tasks at once
+(`--num-threads`) and OSWorld a fixed number of VMs (`num_envs`); when a
+task ends, its worker takes the next one. Start times follow from how
+fast earlier tasks were served.
+
+`--max-concurrent-sessions N` runs the dataset that way:
+
+- the first N sessions, in file order, start at their `setup_ns`;
+- each later session starts when a session completes, at that
+  completion + its `teardown_ns` + the next session's `setup_ns`;
+- a session's own `arrival_time_ns` is not used, and a flat request in
+  the file is an error (it has no slot to take).
+
+`setup_ns` and `teardown_ns` are the harness's own time around a
+session, for example an OSWorld VM reset before the first call and the
+scoring after the last. Both default to `0`. They are session-level
+fields, and the per-session summary shows the result: for a session that
+took over a slot, its `first arrival` minus the `last end` of the session
+that held the slot is that session's teardown plus its own setup.
+
+```bash
+python -m serving \
+  --cluster-config configs/cluster/single_node_single_instance.json \
+  --dataset workloads/agentic-mini.jsonl --num-reqs 4 \
+  --max-concurrent-sessions 2 --output outputs/closed_loop.csv
+```
+
+`--num-reqs 4` stops before the file's flat request. With 2 slots, the
+third session starts when the first one completes. The same file at
+`1`, `2` and `4` slots finishes in about 6.9, 3.6 and 1.9 simulated
+seconds. The closed loop also suits what-if runs at other concurrency
+levels: concurrency is the input, not start times that encode the speed
+of the system that recorded them.
+
 ## Mixing flat + agentic in one file
 
 The loader handles per-line auto-detection, so you can have:
@@ -211,7 +250,9 @@ with agentic sessions.
    in the chain, defaulting to `0`.
 2. **Session arrival_time_ns is for the *first* sub-request.**
    Subsequent sub-requests have their arrival times computed at run
-   time as `previous_completion + tool_duration_ns`.
+   time as `previous_completion + tool_duration_ns`. With
+   `--max-concurrent-sessions` it is not used at all; see
+   [Closed-loop sessions](#closed-loop-sessions).
 3. **Pre-tokenize for prefix caching, and include the outputs.**
    Agentic sessions have *very* high prefix overlap between
    sub-requests, since each call carries the system prompt plus every

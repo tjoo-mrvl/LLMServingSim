@@ -258,6 +258,12 @@ sub-request *N* triggers `router.notify_request_completed`, which:
 `Router.has_deferred_sessions()` keeps the main loop from exiting
 early while sessions are still in flight.
 
+With `--max-concurrent-sessions N` (the closed loop), completing a
+session's **last** sub-request also frees its slot: the next waiting
+session, in file order, has its first sub-request scheduled at
+`completion_time + teardown_ns + next setup_ns`. Sessions waiting for a
+slot count as deferred, so the loop does not exit while any remain.
+
 ## What's next
 
 - **[Continuous batching](./scheduling/continuous-batching)** -

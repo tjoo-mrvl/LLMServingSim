@@ -1855,6 +1855,13 @@ compatibility. Both formats can coexist in the same file.
   `add_request()`, which sets them on the `Request` (they label a call in the outputs and
   drive no scheduling). `has_sessions()` stays true for the whole run once any session is
   loaded; `has_deferred_sessions()` falls as the chains are released
+- **Closed loop** (`--max-concurrent-sessions N`, default 0 = open loop): the first N
+  sessions in file order start at their `setup_ns` (via `_start_session`); the others wait in
+  `_session_backlog`, which is still part of `_deferred_sessions`, so the run cannot exit
+  while any remain. `notify_request_completed` hands a slot over only when a session's
+  **last** sub-request completes: the next backlog session's first call arrives at
+  `completion + teardown_ns + next setup_ns`. A session's `arrival_time_ns` is not read in
+  this mode, and a flat row is a `ValueError`. Open-loop results are unchanged
 
 **Session outputs:** only when `router.has_sessions()`, `save_output` appends
 `session id`, `sub_request_index`, `cached tokens` and `preemptions` to the per-request CSV

@@ -70,7 +70,9 @@ this dependency chain:
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `session_id` | string | optional | Identifier used to key the dependency chain. Defaults to `session_<n>` derived from the running request id. Supply it when you want the value to be stable and meaningful |
-| `arrival_time_ns` | int | ✓ | When the **first** sub-request arrives |
+| `arrival_time_ns` | int | ✓ (open loop) | When the **first** sub-request arrives. Not used, and not required, with `--max-concurrent-sessions` |
+| `setup_ns` | int | optional (default `0`) | Closed loop only: the harness's time between a session getting a slot and its first call (an OSWorld VM reset, for example). The first call arrives this long after the slot is free |
+| `teardown_ns` | int | optional (default `0`) | Closed loop only: the harness's time between the session's last call completing and its slot being free (scoring, VM shutdown) |
 | `sub_requests` | list&lt;object&gt; | ✓ | Ordered chain of LLM calls. An empty list is **silently skipped** — the line contributes no requests and raises nothing |
 
 ### Sub-request fields

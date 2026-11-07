@@ -58,6 +58,7 @@ power 1677097640
 agentic_single 55372646951
 agentic_moe_dp_ep 51260101393
 session_output 2249751611
+closed_loop 3570120193
 hybrid 4781444558
 hybrid_prefix_off 4781444558
 hybrid_tp 8639254995
@@ -89,3 +90,5 @@ accuracy:RTXPRO6000/Qwen3-32B 3021cc6040c208d56e7d5be455c00e28
 summary:RTXPRO6000/Qwen3-32B 79116c4f154562e61b10212ed9f7418e
 output:session_output 755850a37ec7b82242534915864300d4
 sessions:session_output e34ca8201c5b34270cfb0e9762be07b5
+output:closed_loop ede215799a5a0ddd26b22c0d4a7969ef
+sessions:closed_loop e771802198b6389f7aba05fd641f453e

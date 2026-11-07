@@ -7,6 +7,21 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Added
 
+- `--max-concurrent-sessions N` runs agentic sessions in a closed loop, the way a
+  harness with N workers does (BFCL `--num-threads`, OSWorld `num_envs`). Sessions
+  used to start only at their recorded `arrival_time_ns`, which is exact only while
+  the simulator runs at the speed of the system that recorded them. With the flag,
+  the first N sessions in file order start at their `setup_ns`, and each later one
+  starts when a session completes, at that completion plus its `teardown_ns` plus the
+  next session's `setup_ns`. `setup_ns` and `teardown_ns` are new optional session
+  fields (default 0) for the harness's own time around a session, such as a VM reset
+  and scoring. A session's `arrival_time_ns` is not used in this mode and a flat
+  request in the file is an error. The default, 0, is the open loop and nothing about
+  it changes. The `closed_loop` scenario in `serving/validate.sh` guards it: turning
+  the feature off changes its clock, and dropping the teardown term changes only its
+  digests, which is why the scenario is digested. See
+  [Agentic sessions → Closed-loop sessions](https://llmservingsim.ai/docs/workloads/agentic-sessions#closed-loop-sessions).
+
 - A run whose dataset holds agentic sessions now says which session each call
   belongs to. `Request.session_id` and `sub_request_index` were never set, so the
   per-request CSV could not be joined to its sessions. Only for such datasets, the

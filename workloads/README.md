@@ -47,7 +47,9 @@ each sub-request is submitted only after the previous one completes plus the too
 | Field | Type | Description |
 | --- | --- | --- |
 | `session_id` | String | Unique session identifier |
-| `arrival_time_ns` | Integer | Session start time in nanoseconds |
+| `arrival_time_ns` | Integer | Session start time in nanoseconds. Not used with `--max-concurrent-sessions` |
+| `setup_ns` | Integer | (optional, default 0) Closed loop only: harness time before the first call |
+| `teardown_ns` | Integer | (optional, default 0) Closed loop only: harness time after the last call, before the slot is free |
 | `sub_requests` | List[Object] | Ordered chain of LLM calls |
 
 Each sub-request has:

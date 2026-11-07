@@ -727,6 +727,13 @@ def main():
                         help='number of entries (requests or sessions) to load from the dataset. '
                         'For agentic datasets, each entry is a session with multiple sub-requests. '
                         '0 = load all entries')
+    parser.add_argument('--max-concurrent-sessions', type=int, default=0,
+                        help='closed loop: run at most this many agentic sessions at once, as a '
+                        'harness with that many workers does (BFCL --num-threads, OSWorld num_envs). '
+                        'The first N sessions start at their setup_ns; each later one starts when a '
+                        'session completes, after its teardown_ns and the next session\'s setup_ns. '
+                        'A session\'s own arrival_time_ns is not used. The dataset must hold sessions '
+                        'only. 0 (default) = open loop: every session starts at its arrival_time_ns')
     parser.add_argument('--log-interval', type=float, default=1.0,
                         help='interval in seconds between throughput/memory usage log messages')
     parser.add_argument('--log-level', type=str, choices=['WARNING', 'INFO', 'DEBUG'], default='WARNING',
@@ -735,7 +742,9 @@ def main():
                         help='network simulation backend: analytical (fast, default) or ns3 (detailed, WIP)')
 
     args = parser.parse_args()
-    
+    if args.max_concurrent_sessions < 0:
+        parser.error('--max-concurrent-sessions must be 0 (open loop) or a positive number')
+
     # Resolved against the repo root, not ``astra-sim/``. Every other path the
     # simulator reads is a repo-relative literal in code and carries its own
     # ``../``; this one comes from the user, who typed it against the directory
@@ -957,7 +966,8 @@ def main():
     # Controller for astra-sim process communication
     controller = Controller(total_npu)
     # Global Request Router
-    router = Router(num_instances, schedulers, num_req, request_routing_policy)
+    router = Router(num_instances, schedulers, num_req, request_routing_policy,
+                    max_concurrent_sessions=args.max_concurrent_sessions)
     # Power Modeling if enabled
     if power_modeling:
         power_model = PowerModel(power_configs)

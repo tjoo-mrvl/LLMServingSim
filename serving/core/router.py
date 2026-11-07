@@ -1,6 +1,7 @@
 import bisect
 import json
 import random
+from collections import deque
 from .logger import get_logger
 
 
@@ -15,7 +16,8 @@ class Router:
             num_instances,
             schedulers, req_num,
             routing_policy="RR",
-            seed=42
+            seed=42,
+            max_concurrent_sessions=0
     ):
         self.schedulers = schedulers
         self.num_instances = num_instances
@@ -37,6 +39,15 @@ class Router:
         self._is_init = True
         self._id_stats = None   # token-id vs count tally while a file loads
         self._has_sessions = False
+
+        # Closed loop: at most this many sessions run at once, as a harness with
+        # that many workers would run them (BFCL --num-threads, OSWorld num_envs).
+        # 0 is the open loop, where every session starts at its own
+        # arrival_time_ns. The sessions beyond the limit wait in the backlog, in
+        # file order, for a slot to free.
+        self.max_concurrent_sessions = max_concurrent_sessions
+        self._session_backlog = deque()  # ids of sessions waiting for a slot
+        self._sessions_started = 0
 
         # Agentic session dependency tracking
         self._deferred_sessions = {}     # session_id -> session state dict
@@ -117,6 +128,10 @@ class Router:
         For agentic sessions, only the first sub-request is added to the
         pending queue. Subsequent sub-requests are released dynamically
         via notify_request_completed() when predecessors finish.
+
+        With ``max_concurrent_sessions`` the dataset must hold sessions only:
+        the first N start at their ``setup_ns`` and the rest wait for a slot,
+        so a session's own ``arrival_time_ns`` is not used.
         """
         dataset_name = path
         path = f'../{path}'
@@ -137,6 +152,11 @@ class Router:
                 if 'sub_requests' in row:
                     self._load_agentic_session(row, enable_prefix_caching)
                 else:
+                    if self.max_concurrent_sessions:
+                        raise ValueError(
+                            f"--max-concurrent-sessions replays sessions only, and "
+                            f"{dataset_name} has a flat request (a row without "
+                            f"sub_requests). Remove it, or run without the flag.")
                     self._load_flat_request(row, enable_prefix_caching)
                 loaded_lines += 1
 
@@ -148,6 +168,11 @@ class Router:
                          "(%d agentic sessions deferred)",
                          len(self._pending_requests),
                          len(self._deferred_sessions))
+        if self.max_concurrent_sessions:
+            self.logger.info("Closed loop: %d sessions start now, %d wait for a slot "
+                             "(--max-concurrent-sessions %d)",
+                             self._sessions_started, len(self._session_backlog),
+                             self.max_concurrent_sessions)
         self._warn_token_id_mismatch(dataset_name)
 
     def _tally_token_ids(self, call):
@@ -222,17 +247,46 @@ class Router:
         session_id = row.get('session_id', f'session_{self._next_request_id}')
         base_id = self._next_request_id
         self._next_request_id += len(sub_reqs)
-        arrival_ns = int(row['arrival_time_ns'])
+        closed_loop = bool(self.max_concurrent_sessions)
+        # Closed loop never reads it: the session starts when a slot is free.
+        arrival_ns = None if closed_loop else int(row['arrival_time_ns'])
 
-        # Store session state for dependency chain
-        self._deferred_sessions[session_id] = {
+        # Store session state for dependency chain. setup_ns and teardown_ns are
+        # the harness's own time before the first call and after the last one
+        # (VM reset, scoring); they are read in the closed loop only.
+        session = {
             'sub_requests': sub_reqs,
-            'next_index': 1,  # index 0 is being queued now
+            'next_index': 0,  # _start_session queues index 0 and sets this to 1
             'id_base': base_id,
+            'setup_ns': int(row.get('setup_ns', 0)),
+            'teardown_ns': int(row.get('teardown_ns', 0)),
         }
+        self._deferred_sessions[session_id] = session
 
-        # Queue the first sub-request
+        if closed_loop and self._sessions_started >= self.max_concurrent_sessions:
+            # No slot yet: this session starts when an earlier one completes.
+            self._session_backlog.append(session_id)
+            if not enable_prefix_caching:
+                for sub in sub_reqs:
+                    self._drop_token_ids(sub)
+            return len(sub_reqs)
+
+        # Open loop: the session's own arrival time. Closed loop: a slot is free
+        # from the start, so the session begins once its setup is done.
+        self._start_session(session_id, session,
+                            session['setup_ns'] if closed_loop else arrival_ns,
+                            insert_sorted=False)
+        return len(sub_reqs)
+
+    def _start_session(self, session_id, session, arrival_ns, insert_sorted):
+        """Queue a session's first call at ``arrival_ns`` and take a slot.
+
+        At load the rows are sorted afterwards (``insert_sorted=False``); a
+        session that starts mid-run goes in at its place in the unconsumed part.
+        """
+        sub_reqs = session['sub_requests']
         first = sub_reqs[0]
+        base_id = session['id_base']
         req_data = {
             'index': base_id,
             'input_toks': int(first['input_toks']),
@@ -241,19 +295,22 @@ class Router:
             'session_id': session_id,
             'sub_request_index': 0,
         }
-        if enable_prefix_caching:
+        if self._enable_prefix_caching:
             req_data['input_hash_ids'] = first.get('input_tok_ids', [])
             req_data['output_hash_ids'] = first.get('output_tok_ids', [])
-        self._pending_requests.append(req_data)
+        if insert_sorted:
+            self._insert_pending_sorted(req_data)
+        else:
+            self._pending_requests.append(req_data)
         self._request_to_session[base_id] = (session_id, 0)
+        session['next_index'] = 1  # index 0 is queued now
+        self._sessions_started += 1
 
         # The ids now live in req_data alone. Without prefix caching they are
         # never read, so no sub-request keeps them while it waits to be released.
         # A later sub-request's ids are dropped when it is released.
-        for sub in (sub_reqs if not enable_prefix_caching else sub_reqs[:1]):
+        for sub in (sub_reqs if not self._enable_prefix_caching else sub_reqs[:1]):
             self._drop_token_ids(sub)
-
-        return len(sub_reqs)
 
     @staticmethod
     def _drop_token_ids(call):
@@ -370,6 +427,16 @@ class Router:
         else:
             # Session complete — all sub-requests have been released
             del self._deferred_sessions[session_id]
+            if self._session_backlog:
+                # Closed loop: the freed slot goes to the next session in file
+                # order, once the harness has torn this one down and set the next
+                # one up.
+                next_session_id = self._session_backlog.popleft()
+                next_session = self._deferred_sessions[next_session_id]
+                self._start_session(
+                    next_session_id, next_session,
+                    completion_time_ns + session['teardown_ns'] + next_session['setup_ns'],
+                    insert_sorted=True)
 
     def _insert_pending_sorted(self, req_data):
         """Insert a request into _pending_requests maintaining arrival-time
