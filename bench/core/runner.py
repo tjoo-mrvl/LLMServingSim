@@ -4,7 +4,10 @@ The runner reads a LLMServingSim-format JSONL workload (the same format
 ``python -m workloads.generators sharegpt`` produces and ``python -m serving
 --dataset`` consumes) and replays every request through vLLM with its
 ``input_tok_ids`` and ``output_toks`` pinned, so the run is bit-for-bit
-comparable to the simulator's view of the same workload.
+comparable to the simulator's view of the same workload. Agentic sessions
+(``sub_requests``) are replayed as chains, each call ``tool_duration_ns`` after
+the last completes, optionally in a closed loop (``--max-concurrent-sessions``),
+with the same rules as the simulator's router so the two sides see one workload.
 
 White-room implementation against ``../vllm``:
   * ``vllm.v1.engine.async_llm.AsyncLLM`` — async engine, ``generate()``
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import collections
 import datetime
 import hashlib
 import json
@@ -34,6 +38,7 @@ from pathlib import Path
 from bench.core import gate_stats as gate_stats_mod
 from bench.core import logger as log
 from bench.core import recorder
+from bench.core.call_recorder import CallRecorder
 from bench.core.kv_cache_metadata import ReadyResponseCapture
 from bench.core.execution_metadata import capture_execution, capture_kernels
 
@@ -79,10 +84,21 @@ def register_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--model", required=True,
                    help="HF model id passed verbatim to vllm.AsyncLLM.")
     p.add_argument("--dataset", required=True,
-                   help="Path to flat LLMServingSim-format JSONL requests with "
-                        "nonempty input_tok_ids. Session rows containing "
-                        "sub_requests are skipped; use a flat-only workload "
-                        "for a matched simulator comparison.")
+                   help="Path to a LLMServingSim-format JSONL workload, every call "
+                        "with nonempty input_tok_ids. Flat rows are submitted at "
+                        "their arrival_time_ns. Session rows (sub_requests) are "
+                        "replayed as chains: each call after the previous one "
+                        "completes plus its tool_duration_ns, with --max-concurrent-"
+                        "sessions as a closed loop.")
+    p.add_argument("--max-concurrent-sessions", type=int, default=0,
+                   dest="max_concurrent_sessions",
+                   help="Closed loop, as the simulator's flag of the same name: at "
+                        "most this many sessions at once. The first N start after "
+                        "their setup_ns; each later one starts when a session "
+                        "completes, after its teardown_ns and its own setup_ns, in "
+                        "file order. A session's arrival_time_ns is not used, and a "
+                        "flat row in the dataset is an error. 0 (default): every "
+                        "session starts at its arrival_time_ns.")
     p.add_argument("--output-dir", required=True, dest="output_dir",
                    help="Output directory for this run "
                         "(meta.json/requests.jsonl/timeseries.csv).")
@@ -201,7 +217,8 @@ def register_args(p: argparse.ArgumentParser) -> None:
                    help="Stat logger downsample interval (timeseries.csv row spacing).")
     p.add_argument("--num-reqs", type=int, default=0,
                    dest="num_reqs",
-                   help="Cap on number of requests from the dataset (0 = all).")
+                   help="Cap on the number of dataset lines to replay (0 = all). A "
+                        "session is one line, as for the simulator's --num-reqs.")
     p.add_argument("--log-level", default="INFO",
                    dest="log_level",
                    choices=["DEBUG", "INFO", "WARNING", "ERROR"],
@@ -223,11 +240,35 @@ def run(args: argparse.Namespace) -> int:
     requests = _load_dataset(Path(args.dataset), cap=args.num_reqs)
     if not requests:
         raise ValueError(f"No requests loaded from {args.dataset}")
-    log.info("Loaded %d requests from %s", len(requests), args.dataset)
+    _check_session_args(args, requests)
+    log.info("Loaded %d lines (%d calls) from %s", len(requests),
+             sum(len(r["sub_requests"]) if "sub_requests" in r else 1 for r in requests),
+             args.dataset)
 
     BenchStatLogger.reset()
     asyncio.run(_drive(args, requests, output_dir))
     return 0
+
+
+def _has_sessions(requests: list[dict]) -> bool:
+    return any("sub_requests" in r for r in requests)
+
+
+def _check_session_args(args: argparse.Namespace, requests: list[dict]) -> None:
+    """Refuse flag combinations a session replay cannot honour, before booting."""
+    sessions = _has_sessions(requests)
+    if not sessions:
+        if args.max_concurrent_sessions:
+            raise SystemExit("--max-concurrent-sessions needs a dataset of sessions "
+                             "(rows with sub_requests); this one has none")
+        return
+    if args.record_routed_experts:
+        raise SystemExit("--record-routed-experts does not support sessions yet: the "
+                         "simulator's CAPTURED routing replays flat datasets only")
+    if args.max_concurrent_sessions and any("sub_requests" not in r for r in requests):
+        raise SystemExit("--max-concurrent-sessions replays sessions only, and the "
+                         "dataset has a flat request (a row without sub_requests). "
+                         "Remove it, or run without the flag.")
 
 
 # ---------------------------------------------------------------------------
@@ -235,29 +276,44 @@ def run(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 def _load_dataset(path: Path, cap: int = 0) -> list[dict]:
-    """Read a LLMServingSim-format JSONL workload.
+    """Read a LLMServingSim-format JSONL workload: flat requests and sessions.
 
-    Skips agentic-session rows (with ``sub_requests``) — bench currently
-    handles only flat requests. Each row must carry ``input_tok_ids``;
-    bench cannot tokenize on the fly because the dataset's tokenizer may
-    differ from ``args.model``.
+    Every call, flat or in a session, must carry ``input_tok_ids``; bench cannot
+    tokenize on the fly because the dataset's tokenizer may differ from
+    ``args.model``. ``cap`` counts lines, a session being one, as the
+    simulator's ``--num-reqs`` does, and an empty session counts but yields
+    nothing.
+
+    Each row gets ``_id_base``, the first request id it owns, numbered as the
+    simulator's router numbers them: in file order, a flat request taking one id
+    and a session one per call. ``bench-<id>`` then names the same call on both
+    sides. For a flat-only file that is just the row's position.
     """
     requests: list[dict] = []
+    lines = 0
+    next_id = 0
     with path.open() as f:
         for line in f:
             line = line.strip()
             if not line:
                 continue
             row = json.loads(line)
-            if "sub_requests" in row:
-                continue  # agentic sessions: not supported in bench yet
-            if "input_tok_ids" not in row or not row["input_tok_ids"]:
-                raise ValueError(
-                    f"Row missing input_tok_ids in {path}; regenerate the "
-                    f"dataset with `python -m workloads.generators`."
-                )
+            lines += 1
+            calls = row.get("sub_requests")
+            if calls is not None and not calls:
+                if cap and lines >= cap:
+                    break
+                continue                # an empty session contributes nothing
+            for call in (calls if calls is not None else [row]):
+                if not call.get("input_tok_ids"):
+                    raise ValueError(
+                        f"Row missing input_tok_ids in {path}; regenerate the "
+                        f"dataset with `python -m workloads.generators`."
+                    )
+            row["_id_base"] = next_id
+            next_id += len(calls) if calls is not None else 1
             requests.append(row)
-            if cap and len(requests) >= cap:
+            if cap and lines >= cap:
                 break
     return requests
 
@@ -273,6 +329,10 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
     from vllm.v1.engine.async_llm import AsyncLLM
 
     from bench.core.stat_logger import BenchStatLogger
+
+    sessions = _has_sessions(requests)
+    num_calls = sum(len(r["sub_requests"]) if "sub_requests" in r else 1 for r in requests)
+    call_recorder = None
 
     # vLLM refuses routed-experts capture with pipeline parallelism; say so
     # before booting an engine rather than after.
@@ -395,16 +455,29 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
         recorder.write_engine_start(output_dir,
             model=args.model, started_at=started_at,
             dataset_path=str(args.dataset), dataset_hash=_hash_file(Path(args.dataset)),
-            num_requests=len(requests),
+            num_requests=num_calls,
             engine_kwargs=engine_kwargs_for_meta, kv_cache=kv_cache,
             resolved_config=resolved_config, execution=execution, kernels=kernels,
             **observation_meta)
         if gate_log is not None:
             gate_stats_mod.mark_phase(gate_log, "workload_start")
-        with log.stage(f"Submitting {len(requests)} requests"):
-            records = await _submit_all(
-                engine, requests, SamplingParams, TokensPrompt, routed_experts
-            )
+        with log.stage(f"Submitting {num_calls} requests"):
+            if sessions:
+                # Sessions are chains, so a call's start depends on the last one's
+                # end; the recorder (the one bench serve uses) sees them all, with
+                # the session and its cache hit, and writes requests.jsonl itself.
+                call_recorder = CallRecorder(output_dir, include_ids=False)
+                call_recorder.install(AsyncLLM)
+                try:
+                    await _replay_sessions(engine, requests, args.max_concurrent_sessions,
+                                           SamplingParams, TokensPrompt, num_calls)
+                finally:
+                    call_recorder.close()
+                records = None
+            else:
+                records = await _submit_all(
+                    engine, requests, SamplingParams, TokensPrompt, routed_experts
+                )
         if gate_log is not None:
             gate_stats_mod.mark_phase(gate_log, "workload_end")
     finally:
@@ -427,7 +500,7 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
         engine_kwargs=engine_kwargs_for_meta,
         dataset_path=str(args.dataset),
         dataset_hash=_hash_file(Path(args.dataset)),
-        num_requests=len(records),
+        num_requests=num_calls if records is None else len(records),
         started_at=started_at,
         finished_at=finished_at,
         tick_seconds=args.tick_seconds,
@@ -443,7 +516,8 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
         **observation_meta,
         **capture_meta,
     )
-    recorder.write_requests(output_dir, records)
+    if records is not None:     # a session replay's recorder already wrote them
+        recorder.write_requests(output_dir, records)
     if routed_experts is not None:
         _save_routed_experts(output_dir, routed_experts)
     header, rows = BenchStatLogger.downsample_to_csv_rows(args.tick_seconds)
@@ -467,8 +541,76 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
 
     log.success(
         "%d requests, %d timeseries rows -> %s",
-        len(records), len(rows), output_dir,
+        num_calls if records is None else len(records), len(rows), output_dir,
     )
+
+
+async def _replay_sessions(engine, rows: list[dict], max_concurrent_sessions: int,
+                           SamplingParams, TokensPrompt, num_calls: int) -> None:
+    """Replay a workload of sessions (and flat requests, in the open loop).
+
+    Each call goes out with its recorded prompt ids and its recorded output
+    length pinned, as a flat request does. A session is a chain: call *j+1* is
+    submitted ``tool_duration_ns`` after call *j* completes, the same rule the
+    simulator's router applies, and carries the session id so the recorder can
+    label it.
+
+    Open loop (``max_concurrent_sessions == 0``): a row starts at its
+    ``arrival_time_ns``. Closed loop: N workers take the sessions in file order,
+    the way a harness with N threads does; a worker waits the session's
+    ``setup_ns``, replays it, waits its ``teardown_ns`` and takes the next. That
+    is the simulator's rule: a session starts at the previous one's completion
+    plus its teardown plus its own setup, the first N at their setup.
+    """
+    loop = asyncio.get_event_loop()
+    t0 = loop.time()
+
+    with log.progress("Calls", total=num_calls) as bar:
+
+        async def call(request_id: str, call_row: dict, session_id) -> None:
+            # Strict replay, as for a flat request: ignore_eos blocks early
+            # termination and min_tokens == max_tokens fixes the length.
+            n_out = int(call_row["output_toks"])
+            sp = SamplingParams(min_tokens=n_out, max_tokens=n_out,
+                                ignore_eos=True, temperature=0.0)
+            prompt = TokensPrompt(prompt_token_ids=list(call_row["input_tok_ids"]))
+            kwargs = {} if session_id is None else {"session_id": session_id}
+            async for _ in engine.generate(prompt, sp, request_id, **kwargs):
+                pass
+            bar.advance()
+
+        async def session(row: dict) -> None:
+            calls = row["sub_requests"]
+            session_id = row.get("session_id", f"session_{row['_id_base']}")
+            for j, call_row in enumerate(calls):
+                await call(f"bench-{row['_id_base'] + j}", call_row, session_id)
+                wait = int(call_row.get("tool_duration_ns", 0))
+                if j + 1 < len(calls) and wait > 0:
+                    await asyncio.sleep(wait / 1e9)
+
+        async def open_loop(row: dict) -> None:
+            delay = t0 + int(row["arrival_time_ns"]) / 1e9 - loop.time()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            if "sub_requests" in row:
+                await session(row)
+            else:
+                await call(f"bench-{row['_id_base']}", row, None)
+
+        if not max_concurrent_sessions:
+            await asyncio.gather(*(open_loop(r) for r in rows))
+            return
+
+        queue = collections.deque(rows)
+
+        async def worker() -> None:
+            while queue:
+                row = queue.popleft()
+                await asyncio.sleep(int(row.get("setup_ns", 0)) / 1e9)
+                await session(row)
+                await asyncio.sleep(int(row.get("teardown_ns", 0)) / 1e9)
+
+        await asyncio.gather(*(worker() for _ in range(max_concurrent_sessions)))
 
 
 async def _submit_all(engine, requests: list[dict], SamplingParams, TokensPrompt,

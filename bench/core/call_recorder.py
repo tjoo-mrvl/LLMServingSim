@@ -47,7 +47,11 @@ def _prompt_ids(prompt: Any) -> list[int] | None:
 class CallRecorder:
     """Wrap ``AsyncLLM.generate`` and write one record per call."""
 
-    def __init__(self, output_dir: Path):
+    def __init__(self, output_dir: Path, include_ids: bool = True):
+        # A replay (``bench run`` on sessions) already holds every id in its
+        # dataset, so it leaves them out of calls.jsonl; a capture is where they
+        # come from and keeps them.
+        self.include_ids = include_ids
         self.output_dir = Path(output_dir)
         # 'x': never append to or overwrite another capture's files.
         self._calls = (self.output_dir / CALLS_FILE).open("x")
@@ -153,8 +157,8 @@ class CallRecorder:
             **{k: record[k] for k in ("request_id", "session_id", "call_index")},
             "input_toks": len(input_ids),
             "output_toks": len(output_ids),
-            "input_tok_ids": input_ids,
-            "output_tok_ids": output_ids,
+            **({"input_tok_ids": input_ids, "output_tok_ids": output_ids}
+               if self.include_ids else {}),
             "max_tokens": record["max_tokens"],
             "finish_reason": record["finish_reason"],
             "status": status,

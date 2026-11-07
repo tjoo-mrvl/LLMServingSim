@@ -34,18 +34,25 @@ Strict replay: the runner reads a LLMServingSim-format JSONL workload
 vLLM run therefore processes exactly the prompts the simulator sees,
 in the same order.
 
-Replay supports **flat requests with nonempty `input_tok_ids`** only. The
-loader skips rows containing `sub_requests`, so agentic-session dependencies
-and tool delays are not benchmarked. Use a flat-only dataset for a matched
-simulator comparison; mixed files would run different workloads on the two
-sides. Count-only requests cannot be tokenized by this runner.
+Every call, flat or in a session, needs nonempty `input_tok_ids`; count-only
+requests cannot be tokenized by this runner. Flat rows go out at their
+`arrival_time_ns`. **Session rows** (`sub_requests`) are replayed as chains:
+each call is submitted `tool_duration_ns` after the previous one completes, the
+rule the simulator's router applies, and carries its session id.
+`--max-concurrent-sessions N` runs a closed loop (below). With sessions,
+`--num-reqs` counts lines, a session being one, and `bench-<id>` numbers calls as
+the simulator does (file order, one id per call), so both sides name the same call.
+Replaying a captured workload with the same waits and the same number of sessions
+at once as the simulation is a like-for-like comparison, including whole-session
+time. Match the execution mode too: a graph-mode capture replayed `--enforce-eager`
+is slower per call.
 
 ### Required
 
 | Flag | Type | Description |
 | --- | --- | --- |
 | `--model` | string | HF model id or local model directory, passed verbatim to `vllm.AsyncLLM`. The default loader reads checkpoint weights; `--load-format dummy` instead initializes random weights for diagnostics |
-| `--dataset` | path | Flat LLMServingSim-format JSONL requests with nonempty `input_tok_ids`; session rows are skipped. See **[Workloads → JSONL format](/docs/workloads/jsonl-format)** |
+| `--dataset` | path | LLMServingSim-format JSONL, every call with nonempty `input_tok_ids`; flat rows and session rows are both replayed. See **[Workloads → JSONL format](/docs/workloads/jsonl-format)** |
 | `--output-dir` | path | Where to write `meta.json` / `requests.jsonl` / `timeseries.csv`. Conventionally `bench/results/<run_id>/` |
 
 ### Parallelism
@@ -138,7 +145,8 @@ is not overwritten. Final results require `meta.json`, `requests.jsonl` and
 
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
-| `--num-reqs` | int | `0` | Cap on requests taken from the dataset. `0` = replay all |
+| `--num-reqs` | int | `0` | Cap on dataset lines taken (a session is one line). `0` = replay all |
+| `--max-concurrent-sessions` | int | `0` | **Closed loop**, as the simulator's flag of the same name: at most N sessions at once. N workers take the sessions in file order; each waits the session's `setup_ns`, replays it, waits its `teardown_ns`, and takes the next. A session's `arrival_time_ns` is not used and a flat row in the dataset is an error. `0`: each session starts at its `arrival_time_ns` |
 | `--tick-seconds` | float | `1.0` | Stat-logger downsample interval, i.e. row spacing in `timeseries.csv`. Matches the simulator's `--log-interval` |
 | `--log-level` | choice | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
 

@@ -51,7 +51,10 @@ separately below; it is not included in the four headline configurations.
 The strict-replay path fixes each request's input token IDs and requested output
 length, and schedules it at the dataset's arrival offset. Generated output token
 content and per-request timing are measured outcomes, not pinned values. These
-comparisons use flat request workloads; the benchmark skips agentic-session rows.
+comparisons use flat request workloads. The benchmark can also replay agentic
+sessions (`bench run --max-concurrent-sessions`), but no committed example does:
+a captured session workload has no accuracy claim until it is run against a
+profile of its own model.
 
 :::caution[Match capacity from recorded engine observations]
 `npu_mem.mem_util` sizes the simulated KV cache. The simulator does not model

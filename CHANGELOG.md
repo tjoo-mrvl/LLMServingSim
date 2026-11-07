@@ -7,6 +7,25 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Added
 
+- `bench run` replays agentic sessions. It used to skip every row with
+  `sub_requests`, so a session workload could be simulated but never measured. Each
+  call now goes out with its recorded prompt ids and output length pinned, as a flat
+  request does, `tool_duration_ns` after the previous call of its session completes,
+  the rule the simulator's router applies, and carries its session id.
+  `--max-concurrent-sessions N` is the closed loop of the simulator's flag of the
+  same name: N workers take the sessions in file order, each waiting its `setup_ns`,
+  replaying the session and waiting its `teardown_ns` before the next. `--num-reqs`
+  counts lines and `bench-<id>` numbers calls as the simulator does (file order, one
+  id per call), so both sides name the same call. Replaying a captured workload with
+  the same waits and the same number of sessions at once as the simulation is a
+  like-for-like comparison, including whole-session time, with no VMs or search API
+  needed during the replay. It writes `calls.jsonl` next to `requests.jsonl` (the
+  format `bench serve` uses, without the token ids the dataset already has).
+  `--record-routed-experts` is refused with sessions. Checked on the A10G against the
+  real Qwen3-1.7B capture it was converted from: same output lengths, the same
+  prefix-cache hits on every call, and the 753 ms gap between two sessions that the
+  250 ms teardown plus 500 ms setup predict. Flat-only datasets behave as before.
+
 - `python -m workloads.generators capture` turns a `bench serve` capture into the
   agentic workload the simulator replays: one line per task, its calls in order with
   their exact token ids, and the wait between them. The wait after call *j* is the

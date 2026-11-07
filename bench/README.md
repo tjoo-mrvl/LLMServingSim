@@ -59,11 +59,24 @@ consumes). Each request's `input_tok_ids` and `output_toks` are pinned via
 vLLM run uses the same prompt token IDs and requested output lengths as the
 simulator. Generated token content and execution timing are not bit-identical.
 
-Benchmark replay supports **flat request rows with nonempty `input_tok_ids`**
-only. Rows containing `sub_requests` are skipped; session dependencies and
-tool delays are not replayed. Use a flat-only dataset when comparing against
-the simulator, since a mixed file would otherwise represent different workloads.
-The benchmark does not tokenize count-only requests.
+Every call, flat or in a session, needs nonempty `input_tok_ids`; the benchmark
+does not tokenize count-only requests. Flat rows go out at their
+`arrival_time_ns`. **Session rows** (`sub_requests`) are replayed as chains:
+each call is submitted `tool_duration_ns` after the previous one completes, as
+the simulator's router releases it, and carries its session id. `--num-reqs`
+counts lines (a session is one), and `bench-<id>` numbers calls as the simulator
+does: file order, one id per call. `--max-concurrent-sessions N` runs a closed
+loop, as the simulator's flag of the same name: N workers take the sessions in
+file order, each waiting its `setup_ns`, replaying the session and waiting its
+`teardown_ns` before the next. A session's `arrival_time_ns` is then unused and a
+flat row in the file is an error. With sessions, `calls.jsonl` is written next to
+`requests.jsonl`, in the format `bench serve` uses but without the token ids
+(the dataset already has them): session id, call index, cached tokens,
+preemptions and the engine timestamps. `--record-routed-experts` does not support
+sessions. Replaying a captured workload against vLLM with the same waits and the
+same number of sessions at once, and simulating it with the same flags, is a
+like-for-like comparison, including whole-session time; match the execution mode
+too (a graph-mode capture replayed `--enforce-eager` is slower per call).
 
 Communication backend selection follows vLLM's defaults and the caller's
 environment. The runner does not force NCCL or overwrite all-reduce environment
@@ -150,7 +163,8 @@ Run options (also available through `python -m bench run --help`):
 | `--record-routed-experts` | off | Save every request's per-token, per-layer top-k expert IDs to `routed_experts.npz` (MoE only; vLLM's native capture) |
 | `--resolve-only` | off | Boot and save resolved settings, then exit without replay or request/timeseries files |
 | `--tick-seconds` | `1.0` | `timeseries.csv` row spacing; the simulator's `--log-interval` |
-| `--num-reqs` | `0` | cap on requests from the dataset, `0` = all |
+| `--num-reqs` | `0` | cap on dataset lines (a session is one), `0` = all |
+| `--max-concurrent-sessions` | `0` | closed loop: at most N sessions at once, each after its `setup_ns` and the previous one's `teardown_ns`; `0` = each session at its `arrival_time_ns`. Sessions only |
 | `--log-level` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
 
 There is no `--block-size`: vLLM picks the KV block size itself and records
