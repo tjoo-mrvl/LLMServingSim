@@ -3315,7 +3315,8 @@ than assuming only the stack and catalog resolvers can affect simulation.
    Anything that moved is printed as a markdown table for the PR.
    `--clocks-only` skips stage 2, `--list` names the scenarios, `--update`
    rewrites the baselines, `--help` prints the rest. A scenario named in the
-   `DIGESTED` array (`session_output`) also md5-checks its `--output` and
+   `DIGESTED` array (`session_output`, `closed_loop` and the six `long_wait*` idle-clock
+   scenarios) also md5-checks its `--output` and
    `--session-output` files, kept as `output:<name>` and `sessions:<name>` lines in
    the baselines, because a total clock cannot show columns or a summary.
    **Run it after every commit that touches `serving/`** — it is cheap enough,

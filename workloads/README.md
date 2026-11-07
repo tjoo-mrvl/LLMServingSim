@@ -108,7 +108,8 @@ and the format reference is
 | File | Description |
 | --- | --- |
 | `example_trace.jsonl` | Small example trace for quick testing |
-| `agentic-mini.jsonl` | Four short agentic sessions (four calls each, two pairs sharing a system prompt) and one flat request, 52 KB. Token ids match the counts and each call's prompt starts with the previous call's prompt and output. It exists for the `session_output` regression scenario in `serving/validate.sh`, which checks the session columns and the per-session summary |
+| `agentic-mini.jsonl` | Four short agentic sessions (four calls each, two pairs sharing a system prompt) and one flat request, 52 KB. Token ids match the counts and each call's prompt starts with the previous call's prompt and output. It exists for the `session_output` and `closed_loop` regression scenarios in `serving/validate.sh`, which check the session columns, the per-session summary and the closed loop. Its sessions carry `setup_ns` and `teardown_ns`, which only the closed loop reads |
+| `agentic-long-wait.jsonl` | Three sessions with tool waits of 0.3 to 4.1 s (none a multiple of 1 ms) and two flat requests 0.4 ms apart at 9 s, 14 KB, ids consistent with the counts. It leaves every instance idle for long stretches and exists for the six `long_wait*` regression scenarios, which pin the simulated clock and every request's timing while nothing runs |
 
 ## Generating workloads
 

@@ -71,13 +71,15 @@ SG_Q=workloads/sharegpt-qwen3-30b-a3b-300-sps10.jsonl
 SG_Q32=workloads/sharegpt-qwen3-32b-300-sps10.jsonl
 SWEBENCH=workloads/swe-bench-qwen3-30b-a3b-50-sps0.2.jsonl
 MINI=workloads/agentic-mini.jsonl
+LONGWAIT=workloads/agentic-long-wait.jsonl
 
 # Scenarios whose output files are digested in addition to their clock: the
 # per-request CSV (output:<name>) and the per-session summary (sessions:<name>).
 # For behaviour a total clock cannot show -- columns, labels, summaries. The run
 # is given --output and --session-output under LOG_DIR; the digests are stored
 # in the baselines file next to the clocks.
-DIGESTED=(session_output closed_loop)
+DIGESTED=(session_output closed_loop long_wait long_wait_tp_pp long_wait_dp_pp
+          long_wait_moe_dp_ep long_wait_pd long_wait_prefix_cpu_pool)
 
 # name|args. example_trace.jsonl is 2-22 token prompts, so it exercises control
 # flow cheaply but never fills the KV cache or makes DP members drain unevenly;
@@ -183,6 +185,21 @@ SCENARIOS=(
     # the previous end + teardown_ns + its own setup_ns, so the clock moves if the
     # feature is reverted, and the session digest pins those exact start times.
     "closed_loop|--cluster-config $C/single_node_single_instance.json --dataset $MINI --num-reqs 4 --max-concurrent-sessions 2"
+
+    # --- the idle clock. Three sessions whose tool waits (0.3-4.1 s, none a
+    # --- multiple of 1 ms) leave every instance idle, and two flat requests
+    # --- 0.4 ms apart arrive long after everything else is done. While nothing
+    # --- runs, ASTRA-Sim advances the clock in 1 ms steps and a request is picked
+    # --- up at the first step at or after its release. Each shape that handles
+    # --- an idle instance differently gets one scenario, and all are DIGESTED:
+    # --- the per-request CSV carries every pickup time, which the total clock
+    # --- would hide for all but the last request.
+    "long_wait|--cluster-config $C/single_node_single_instance.json --dataset $LONGWAIT"
+    "long_wait_tp_pp|--cluster-config $C/single_node_tp_pp_instance.json --dataset $LONGWAIT"
+    "long_wait_dp_pp|--cluster-config $C/single_node_dp_pp_instance.json --dataset $LONGWAIT"
+    "long_wait_moe_dp_ep|--cluster-config $C/single_node_moe_dp_ep_instance.json --dataset $LONGWAIT"
+    "long_wait_pd|--cluster-config $C/single_node_pd_instance.json --dataset $LONGWAIT"
+    "long_wait_prefix_cpu_pool|--cluster-config $C/single_node_multi_instance.json --enable-prefix-caching --enable-prefix-sharing --prefix-storage CPU --dataset $LONGWAIT"
 
     # --- modern model families. Everything above runs Llama-3.1-8B/70B,
     # --- Qwen3-30B-A3B or Qwen3-32B, so none of it touches linear attention,
