@@ -49,6 +49,13 @@ def register_args(p: argparse.ArgumentParser) -> None:
                    help="Filename prefix for plots / summary.")
     p.add_argument("--title", default="vLLM vs LLMServingSim",
                    help="Plot title suffix.")
+    p.add_argument("--no-session-makespan", action="store_true",
+                   dest="no_session_makespan", default=False,
+                   help="With sessions, compare calls (TTFT, cached tokens, "
+                        "preemptions) but not whole-session times. For a capture "
+                        "whose waits are not the ones the simulator was given, such "
+                        "as an OSWorld capture simulated with fixed waits; compare "
+                        "its replay with the same waits for whole-session times.")
     p.add_argument("--log-level", default="INFO",
                    dest="log_level",
                    choices=["DEBUG", "INFO", "WARNING", "ERROR"],
@@ -122,9 +129,38 @@ def run(args: argparse.Namespace) -> int:
             output_dir, args.prefix,
             bench_ttft, sim_ttft, bench_tpot, sim_tpot, bench_lat, sim_lat,
         )
+        _sessions_section(args, bench_dir, bench_reqs, sim_reqs, output_dir, summary_path)
     log.success("Wrote plots + summary -> %s", output_dir)
     log.info("Summary: %s", summary_path)
     return 0
+
+
+def _sessions_section(args, bench_dir: Path, bench_reqs: list[dict],
+                      sim_reqs: list[dict], output_dir: Path, summary_path: Path) -> None:
+    """Append the paired per-call / per-session comparison, for session workloads.
+
+    Only when vLLM's ``calls.jsonl`` has sessions *and* the simulator's CSV has
+    session columns; otherwise nothing is written, so the summary and plots of a
+    flat run are exactly what they were. See ``session_report``.
+    """
+    from bench.core import session_report
+
+    calls = session_report.load_calls(bench_dir / "calls.jsonl")
+    if calls is None:
+        return
+    if not any(r.get("session_id") for r in sim_reqs):
+        log.warning("%s has sessions but the simulator CSV has no session columns "
+                    "(it predates them, or its dataset had no sessions): the Sessions "
+                    "section is skipped", bench_dir / "calls.jsonl")
+        return
+    report = session_report.build(
+        calls, sim_reqs, arrival_ts=_bench_arrival_ts,
+        offset=bench_epoch_to_monotonic_offset(calls),
+        compare_makespan=not args.no_session_makespan)
+    summary_path.write_text(summary_path.read_text() + session_report.format_section(report))
+    figure = session_report.plot(report, output_dir, args.prefix, args.title)
+    log.info("Sessions: %d calls paired%s", len(report["pairs"]),
+             f", figure {figure}" if figure else "")
 
 
 # ---------------------------------------------------------------------------
@@ -402,7 +438,7 @@ def _load_sim_csv(path: Path) -> list[dict]:
     with path.open() as f:
         r = csv.DictReader(f)
         for row in r:
-            out.append({
+            parsed = {
                 "input": int(row["input"]),
                 "output": int(row["output"]),
                 "arrival_ns": float(row["arrival"]),
@@ -411,7 +447,15 @@ def _load_sim_csv(path: Path) -> list[dict]:
                 "queuing_delay_ns": float(row["queuing_delay"]),
                 "ttft_ns": float(row["TTFT"]),
                 "tpot_ns": float(row["TPOT"]),
-            })
+            }
+            if row.get("session id"):
+                # Present only when the simulator's dataset held sessions; a
+                # flat request in a mixed file has an empty session id.
+                parsed["session_id"] = row["session id"]
+                parsed["index"] = int(row["sub_request_index"])
+                parsed["cached_tokens"] = int(row["cached tokens"])
+                parsed["preemptions"] = int(row["preemptions"])
+            out.append(parsed)
     return out
 
 

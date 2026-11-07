@@ -20,6 +20,7 @@ bench/                         Python package: python -m bench
 │   ├── execution_metadata.py   completed worker graph observations
 │   ├── stat_logger.py          custom vLLM StatLoggerBase that fills timeseries
 │   ├── validate.py             bench-vs-sim comparison entry point
+│   ├── session_report.py       paired per-call / per-session section for session workloads
 │   ├── plots.py                throughput / running-waiting / latency-CDF helpers
 │   └── logger.py               Rich-based logger + stdio capture
 ├── bench.sh                    python -m bench run wrapper
@@ -272,19 +273,43 @@ summary into a subdirectory of the bench run.
 
 `validate.sh` sets `--output-subdir`, `--title`, `--log-level` and
 `--cluster-config` from the `OUTPUT_SUBDIR` / `TITLE` / `LOG_LEVEL` /
-`CLUSTER_CONFIG` environment variables. The module itself takes all eight
+`CLUSTER_CONFIG` environment variables. The module itself takes all nine
 directly:
 
 | Flag | Default | Notes |
 | --- | --- | --- |
-| `--bench-dir` | required | a finished `bench run` output directory |
+| `--bench-dir` | required | a finished `bench run` or `bench serve` output directory |
 | `--sim-csv` | required | simulator `--output` CSV |
 | `--sim-log` | required | simulator stdout, parsed for per-tick running / waiting |
 | `--cluster-config` | the sim log's `Cluster config` line | cluster config the simulation ran; names the profile bundles for the kernel check |
 | `--output-subdir` | `validation` | subdirectory under `--bench-dir` |
 | `--prefix` | `""` | filename prefix for plots and summary |
 | `--title` | `vLLM vs LLMServingSim` | plot title suffix |
+| `--no-session-makespan` | off | with sessions, compare calls but not whole-session times (below) |
 | `--log-level` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
+
+**Sessions.** When the bench directory has a `calls.jsonl` with sessions (a
+`bench serve` capture, or a `bench run` replay of sessions) *and* the simulator's
+CSV has the session columns, the summary gains a **Sessions** section and the
+output a `sessions.png`; a run without sessions gets neither, and its summary is
+unchanged. The simulator replays the captured calls, so every call has a twin: the
+two sides are joined on `(session id, call index)` (`session_id` and `call_index`
+in vLLM's `calls.jsonl`; `session id` and `sub_request_index` in the simulator's
+CSV). The section reports, for the paired calls, the TTFT error (simulated minus
+vLLM, signed, in ms and in percent of vLLM), vLLM's `num_cached_tokens` against the
+simulator's cached tokens (summed, and the share of calls where they are equal: the
+most direct check of the simulator's cache model) and the preemptions. Per session
+it gives first call to last, split into LLM time and tool-wait time, defined the
+same way on both sides, so `makespan = LLM time + tool time`, with the error in
+percent. Calls that finished on one side only, or sessions with different calls on
+the two sides, are counted and left out. Nothing is fitted.
+
+Whole-session times are comparable only when the real run waited as long as the
+simulator was told to: a BFCL capture (measured waits), or any replay (the same
+waits by construction). An OSWorld capture, simulated with OSWorld's fixed waits
+because its VMs ran without KVM, is compared per call with `--no-session-makespan`;
+compare its replay, run with the same waits and `--max-concurrent-sessions`, for
+whole-session times.
 
 Before plotting, `bench validate` checks that the simulation's latencies
 describe the kernels the bench ran. For each hardware/model bundle in the
@@ -310,7 +335,8 @@ bench/results/<run_id>/
     ├── throughput.png
     ├── requests.png
     ├── latency.png
-    └── summary.txt
+    ├── sessions.png    only for session workloads: paired TTFT, cached tokens, makespan
+    └── summary.txt     gains a Sessions section for session workloads
 ```
 
 `--prefix NAME` prepends `NAME_` to each validation filename. `meta.json`

@@ -331,7 +331,7 @@ into a subdirectory of the bench run.
 
 | Flag | Type | Description |
 | --- | --- | --- |
-| `--bench-dir` | path | A finished `bench run` output directory |
+| `--bench-dir` | path | A finished `bench run` or `bench serve` output directory |
 | `--sim-csv` | path | Simulator per-request CSV, i.e. whatever you passed to `python -m serving --output` |
 | `--sim-log` | path | Simulator log, parsed for per-tick running / waiting counts. Capture it by redirecting the simulator's stdout |
 
@@ -343,7 +343,36 @@ into a subdirectory of the bench run.
 | `--cluster-config` | path | the sim log's `Cluster config` line | Cluster config the simulation ran. Its hardware/model pairs name the profile bundles for the kernel check below |
 | `--prefix` | string | `""` | Filename prefix for the generated files |
 | `--title` | string | `vLLM vs LLMServingSim` | Plot title suffix |
+| `--no-session-makespan` | flag | off | With sessions, compare calls but not whole-session times (see Sessions) |
 | `--log-level` | choice | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
+
+### Sessions
+
+When the bench directory has a `calls.jsonl` with sessions (a `bench serve`
+capture, or a `bench run` replay of sessions) **and** the simulator's CSV has the
+session columns, the summary gains a **Sessions** section and the output a
+`sessions.png`. A run without sessions gets neither and its summary is unchanged.
+The simulator replays the captured calls, so every call has a twin, and the two
+sides are joined on `(session id, call index)`: `session_id` and `call_index` in
+vLLM's `calls.jsonl`, `session id` and `sub_request_index` in the simulator's CSV.
+
+- **Per call, paired:** the TTFT error (simulated minus vLLM), signed in ms and as
+  a percent of vLLM; vLLM's `num_cached_tokens` against the simulator's cached
+  tokens, summed and as the share of calls where they are equal, the most direct
+  check of the simulator's cache model; and the preemptions.
+- **Per session:** first call to last, split into LLM time and tool-wait time,
+  defined the same way on both sides, so `makespan = LLM time + tool time`, with
+  the makespan error in percent.
+
+Calls that finished on one side only, and sessions whose calls differ between the
+sides, are counted and left out. Nothing is fitted.
+
+Whole-session times are comparable only when the real run waited as long as the
+simulator was told to: a BFCL capture (measured waits), or any replay (the same
+waits by construction). An OSWorld capture, simulated with OSWorld's fixed waits
+because its VMs ran without KVM, is compared per call with `--no-session-makespan`;
+compare its replay, run with the same waits and `--max-concurrent-sessions`, for
+whole-session times.
 
 ### Kernel check
 
@@ -370,7 +399,9 @@ skipped with an info line.
   <prefix>_throughput.png     prompt + generation throughput, both sides
   <prefix>_requests.png       running / waiting counts over time
   <prefix>_latency.png        TTFT / TPOT / latency CDFs
-  <prefix>_summary.txt        mean and P50 / P90 / P95 / P99 per metric, with diff%
+  <prefix>_summary.txt        mean and P50 / P90 / P95 / P99 per metric, with diff%;
+                              a Sessions section for session workloads
+  <prefix>_sessions.png       session workloads only: paired TTFT, cached tokens, makespan
 ```
 
 ### Matched metric definitions

@@ -7,6 +7,24 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Added
 
+- `bench validate` compares session workloads call by call. It used to set the
+  simulator's TTFT, TPOT and latency beside vLLM's as two distributions, with no
+  idea which simulated request was which real one. When the bench directory has a
+  `calls.jsonl` with sessions (a `bench serve` capture or a `bench run` replay) and
+  the simulator's CSV has the session columns, the summary gains a Sessions section
+  and the output a `sessions.png`; a run without sessions gets neither, and the
+  committed examples' summaries are unchanged. The two sides are joined on session
+  and call index. Per paired call it reports the TTFT error (signed, in ms and in
+  percent), vLLM's `num_cached_tokens` against the simulator's cached tokens (summed,
+  and the share of calls where they are equal, the most direct check of the
+  simulator's cache model) and the preemptions. Per session it reports first call to
+  last, split into LLM time and tool-wait time defined the same way on both sides, so
+  makespan equals their sum. Whole-session times are comparable only when the real run
+  waited as long as the simulator was told to (a BFCL capture, any replay);
+  `--no-session-makespan` compares calls only, for an OSWorld capture simulated with
+  fixed waits. Nothing is fitted. See
+  [Bench CLI → Sessions](https://llmservingsim.ai/docs/reference/bench-cli#sessions).
+
 - `bench run` replays agentic sessions. It used to skip every row with
   `sub_requests`, so a session workload could be simulated but never measured. Each
   call now goes out with its recorded prompt ids and output length pinned, as a flat

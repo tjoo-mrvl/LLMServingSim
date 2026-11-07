@@ -81,6 +81,7 @@ LLMServingSim/
 │   │   ├── execution_metadata.py # Read-only completed worker graph observations
 │   │   ├── stat_logger.py      # custom vLLM StatLoggerBase that fills timeseries
 │   │   ├── validate.py         # bench-vs-sim comparison entry point
+│   │   ├── session_report.py   # paired per-call / per-session section for session workloads
 │   │   ├── plots.py            # throughput / running-waiting / latency-CDF plot helpers
 │   │   └── logger.py           # Rich-based logger + stdio capture
 │   ├── results/                # output: bench/results/<run_id>/ (gitignored)
@@ -3267,6 +3268,20 @@ nor track later elastic changes. Do not relabel historical benchmark metadata.
 
 Use `bench/core/validate.py::_bench_latencies`, the implementation shared by
 `bench validate` and committed summaries, rather than ad hoc metric formulas.
+
+For session workloads `bench validate` appends a **Sessions** section
+(`bench/core/session_report.py`) and writes `sessions.png`, only when vLLM's `calls.jsonl`
+has sessions and the simulator's CSV has the session columns; a flat run's summary and
+plots are byte-identical to before (a committed example's `summary.txt` is the check).
+The sides are joined on `(session id, call index)`. TTFT per call uses the same anchor
+(`_bench_arrival_ts`, `bench_epoch_to_monotonic_offset`) as the distribution comparison;
+per session, makespan is `last token - first arrival`, LLM time the sum of per-call
+latencies and tool time the sum of gaps, so `makespan = LLM time + tool time` holds on
+both sides by construction. Whole-session times are compared only when the real run
+waited as long as the simulator was told to (a BFCL capture, any replay); an OSWorld
+capture with fixed simulated waits uses `--no-session-makespan`. The cached-token
+comparison (`num_cached_tokens` against the first-admission `cached tokens`) is the most
+direct check of the simulator's prefix-cache model. Validation only: nothing is fitted.
 
 `requests.jsonl` mixes wall-clock `arrival_time` with monotonic lifecycle
 timestamps. Align arrival to the engine clock before computing milliseconds:

@@ -25,6 +25,7 @@ Module map:
         recorder.py             writes meta.json / requests.jsonl / timeseries.csv
         stat_logger.py          custom vLLM StatLoggerBase that fills timeseries
         validate.py             bench-vs-sim comparison
+        session_report.py       paired per-call / per-session Sessions section
         plots.py                throughput / running-waiting / latency-CDF helpers
         logger.py               Rich-based logger + stdio capture
     bench.sh                    host-side ``python -m bench run`` wrapper
