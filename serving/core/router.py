@@ -36,6 +36,7 @@ class Router:
         self._enable_prefix_caching = False
         self._is_init = True
         self._id_stats = None   # token-id vs count tally while a file loads
+        self._has_sessions = False
 
         # Agentic session dependency tracking
         self._deferred_sessions = {}     # session_id -> session state dict
@@ -215,6 +216,7 @@ class Router:
         sub_reqs = row['sub_requests']
         if not sub_reqs:
             return 0
+        self._has_sessions = True
         for sub in sub_reqs:
             self._tally_token_ids(sub)
         session_id = row.get('session_id', f'session_{self._next_request_id}')
@@ -280,19 +282,22 @@ class Router:
             instance_id = self._select_instance(self.prefill_schedulers, "prefill")
             sched = self.prefill_schedulers[instance_id]
 
+            # A flat request has neither; they only label a call in the outputs.
+            session = dict(session_id=req_data.get('session_id'),
+                           sub_request_index=req_data.get('sub_request_index'))
             if sched.enable_prefix_caching:
                 sched.add_request([
                     req_data['index'], sched.model,
                     req_data['input_toks'], req_data['output_toks'],
                     req_data['arrival_time_ns'], sched.instance_id,
                     req_data.get('input_hash_ids', []), req_data.get('output_hash_ids', []),
-                ], is_init=self._is_init)
+                ], is_init=self._is_init, **session)
             else:
                 sched.add_request([
                     req_data['index'], sched.model,
                     req_data['input_toks'], req_data['output_toks'],
                     req_data['arrival_time_ns'], sched.instance_id,
-                ], is_init=self._is_init)
+                ], is_init=self._is_init, **session)
             # The request holds the ids now; this row would keep them to the end.
             req_data.pop('input_hash_ids', None)
             req_data.pop('output_hash_ids', None)
@@ -384,6 +389,12 @@ class Router:
     def has_deferred_sessions(self):
         """Check if there are agentic sessions with unreleased sub-requests."""
         return bool(self._deferred_sessions)
+
+    def has_sessions(self):
+        """Whether the dataset holds any session. True for the whole run: unlike
+        ``has_deferred_sessions`` it does not fall once the chains are released,
+        and it decides the output columns."""
+        return self._has_sessions
 
     def get_next_pending_arrival(self):
         """Return the next pending request's arrival time, or None."""

@@ -60,6 +60,11 @@ class Request:
         # invalidated (the token ids do not change).
         self.block_hashes = None
         self.prefix_cache_hit = 0
+        # ``prefix_cache_hit`` is rewritten at every admission, so after a
+        # preemption it holds the hit of the *last* one. This keeps the first
+        # admission's, which is what vLLM reports as ``num_cached_tokens``.
+        # None until the request is admitted.
+        self.first_prefix_cache_hit = None
         self.npu_cache_hit = 0
         self.storage_cache_hit = 0
         # Set by the tier lookup so allocate_slots can charge the recall once
@@ -73,7 +78,9 @@ class Request:
         self._prefix_npu_stats_counted = False
         self._prefix_storage_stats_counted = False
 
-        # For agentic session tracking (informational, does not drive scheduling)
+        # For agentic session tracking (informational, does not drive scheduling).
+        # Set by Scheduler.add_request from the router; they identify the call in
+        # the per-request and per-session outputs.
         self.session_id = None
         self.sub_request_index = None
 

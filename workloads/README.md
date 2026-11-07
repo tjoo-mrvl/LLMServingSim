@@ -106,6 +106,7 @@ and the format reference is
 | File | Description |
 | --- | --- |
 | `example_trace.jsonl` | Small example trace for quick testing |
+| `agentic-mini.jsonl` | Four short agentic sessions (four calls each, two pairs sharing a system prompt) and one flat request, 52 KB. Token ids match the counts and each call's prompt starts with the previous call's prompt and output. It exists for the `session_output` regression scenario in `serving/validate.sh`, which checks the session columns and the per-session summary |
 
 ## Generating workloads
 

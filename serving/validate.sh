@@ -22,7 +22,9 @@
 #
 # Two stages:
 #   1. behaviour -- every scenario's total clock count against a recorded
-#      baseline. Catches "my change moved something I did not expect".
+#      baseline. Catches "my change moved something I did not expect". A few
+#      scenarios (DIGESTED, below) also md5 their output files, for what a total
+#      clock cannot show.
 #   2. accuracy  -- regenerates each bench/examples entry's outputs/sim.csv and
 #      validation/summary.txt and checks both are unchanged. sim.csv is the
 #      per-request TTFT/TPOT/latency against a recorded real vLLM run; summary.txt
@@ -68,6 +70,14 @@ SG_L=workloads/sharegpt-llama-3.1-8b-300-sps10.jsonl
 SG_Q=workloads/sharegpt-qwen3-30b-a3b-300-sps10.jsonl
 SG_Q32=workloads/sharegpt-qwen3-32b-300-sps10.jsonl
 SWEBENCH=workloads/swe-bench-qwen3-30b-a3b-50-sps0.2.jsonl
+MINI=workloads/agentic-mini.jsonl
+
+# Scenarios whose output files are digested in addition to their clock: the
+# per-request CSV (output:<name>) and the per-session summary (sessions:<name>).
+# For behaviour a total clock cannot show -- columns, labels, summaries. The run
+# is given --output and --session-output under LOG_DIR; the digests are stored
+# in the baselines file next to the clocks.
+DIGESTED=(session_output)
 
 # name|args. example_trace.jsonl is 2-22 token prompts, so it exercises control
 # flow cheaply but never fills the KV cache or makes DP members drain unevenly;
@@ -163,6 +173,11 @@ SCENARIOS=(
     # --- agentic sessions (dependency chains through tool calls) ---
     "agentic_single|--cluster-config $C/single_node_single_instance.json --dataset $SWEBENCH --num-reqs 1"
     "agentic_moe_dp_ep|--cluster-config $C/single_node_moe_dp_ep_instance.json --dataset $SWEBENCH --num-reqs 1"
+    # Four short sessions (two pairs sharing a system prompt) and one flat
+    # request, ids consistent with the counts. The clock alone does not show the
+    # session columns or the per-session summary, so this scenario is DIGESTED:
+    # both output files are md5-checked as well.
+    "session_output|--cluster-config $C/single_node_single_instance.json --dataset $MINI"
 
     # --- modern model families. Everything above runs Llama-3.1-8B/70B,
     # --- Qwen3-30B-A3B or Qwen3-32B, so none of it touches linear attention,
@@ -273,16 +288,28 @@ expected_of() {
 }
 
 printf '%-26s %-6s %-14s %s\n' SCENARIO RESULT CLOCKS NOTE
-fails=0 ran=0
+fails=0 ran=0 digest_fails=0
 results=()
 changed=()
 changed_csv=()
+changed_out=()
+
+is_digested() {
+    local d
+    for d in "${DIGESTED[@]}"; do [[ $d == "$1" ]] && return 0; done
+    return 1
+}
 
 for entry in "${SCENARIOS[@]}"; do
     name=${entry%%|*}
     want "$name" || continue
     read -r -a extra <<< "${entry#*|}"
     log="$LOG_DIR/$name.log"
+    digested=0
+    if is_digested "$name"; then
+        digested=1
+        extra+=(--output "$LOG_DIR/$name.csv" --session-output "$LOG_DIR/$name.sessions.csv")
+    fi
 
     timeout "$TIMEOUT" "$PYTHON" -m serving "${COMMON[@]}" "${extra[@]}" \
         --run-id "validate_$name" > "$log" 2>&1
@@ -312,13 +339,36 @@ for entry in "${SCENARIOS[@]}"; do
         changed+=("$name|$want_clk|$clocks|$delta")
         fails=$((fails + 1))
     fi
+
+    if [[ $digested -eq 1 ]]; then
+        for pair in "output|$LOG_DIR/$name.csv" "sessions|$LOG_DIR/$name.sessions.csv"; do
+            IFS='|' read -r kind f <<< "$pair"
+            got=$(md5sum "$f" 2>/dev/null | cut -d' ' -f1)
+            [[ -n $got ]] && results+=("$kind:$name $got")
+            want_md=$(expected_of "$kind:$name")
+            if [[ -z $want_md ]]; then
+                printf '%-26s %-6s %-14s %s\n' "$name $kind" NEW "${got:0:12}" "no digest recorded"
+                [[ $UPDATE -eq 0 ]] && fails=$((fails + 1)) && digest_fails=$((digest_fails + 1))
+            elif [[ $want_md == "$got" ]]; then
+                printf '%-26s %-6s %-14s\n' "$name $kind" PASS "${got:0:12}"
+            else
+                printf '%-26s %-6s %-14s %s\n' "$name $kind" FAIL "${got:0:12}" "changed (was ${want_md:0:12})"
+                changed_out+=("$name ($kind)")
+                fails=$((fails + 1))
+                digest_fails=$((digest_fails + 1))
+            fi
+        done
+    fi
 done
 
 echo
 if [[ $fails -eq 0 ]]; then
     echo "Behaviour: $ran/$ran scenarios match their baselines."
 else
-    echo "Behaviour: $fails/$ran scenarios differ. Logs in $LOG_DIR"
+    # Output digests are checks of a scenario, not scenarios, so they are not
+    # counted against $ran.
+    echo "Behaviour: $((fails - digest_fails))/$ran scenarios differ" \
+        "(plus $digest_fails output digests). Logs in $LOG_DIR"
 fi
 
 # ---- stage 2: accuracy against the recorded real-vLLM runs ----
@@ -389,6 +439,15 @@ if [[ $UPDATE -eq 1 ]]; then
             [[ $r == accuracy:* || $r == summary:* ]] && echo "$r"
         done
         [[ ${#results[@]} -eq 0 || ${results[*]} != *accuracy:* ]] && grep -E '^(accuracy|summary):' "$BASELINES" 2>/dev/null
+        # md5 of the output files of the DIGESTED scenarios. One that did not run
+        # keeps its recorded digests.
+        for d in "${DIGESTED[@]}"; do
+            for kind in output sessions; do
+                v=$(awk -v k="$kind:$d" '$1 == k { print $2 }' <<< "$ran_clocks")
+                [[ -z $v ]] && v=$(expected_of "$kind:$d")
+                [[ -n $v ]] && printf '%s:%s %s\n' "$kind" "$d" "$v"
+            done
+        done
     } > "$BASELINES.tmp"
     mv "$BASELINES.tmp" "$BASELINES"
     echo
@@ -397,7 +456,7 @@ if [[ $UPDATE -eq 1 ]]; then
 fi
 
 # ---- report anything that moved, ready to paste into a PR ----
-if [[ ${#changed[@]} -gt 0 || ${#changed_csv[@]} -gt 0 ]]; then
+if [[ ${#changed[@]} -gt 0 || ${#changed_csv[@]} -gt 0 || ${#changed_out[@]} -gt 0 ]]; then
     report="$LOG_DIR/report.md"
     {
         echo "## Validation report"
@@ -411,6 +470,12 @@ if [[ ${#changed[@]} -gt 0 || ${#changed_csv[@]} -gt 0 ]]; then
                 IFS='|' read -r n b a d <<< "$c"
                 echo "| \`$n\` | ${b:-none} | $a | $d |"
             done
+            echo
+        fi
+        if [[ ${#changed_out[@]} -gt 0 ]]; then
+            echo "Outputs -- these scenario output files no longer match their recorded digest:"
+            echo
+            printf -- '- `%s`\n' "${changed_out[@]}"
             echo
         fi
         if [[ ${#changed_csv[@]} -gt 0 ]]; then

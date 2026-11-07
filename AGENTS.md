@@ -1851,6 +1851,20 @@ compatibility. Both formats can coexist in the same file.
 - `has_deferred_sessions()` prevents premature simulation exit while sessions are in-flight
 - `scheduler.add_request()` uses `bisect.insort` (not `append`) to maintain arrival-time
   sort order when dynamically released sub-requests enter the queue
+- `route_arrived_requests()` passes `session_id` and `sub_request_index` to
+  `add_request()`, which sets them on the `Request` (they label a call in the outputs and
+  drive no scheduling). `has_sessions()` stays true for the whole run once any session is
+  loaded; `has_deferred_sessions()` falls as the chains are released
+
+**Session outputs:** only when `router.has_sessions()`, `save_output` appends
+`session id`, `sub_request_index`, `cached tokens` and `preemptions` to the per-request CSV
+(one decision for the run, never per instance: the instances append to one file and must
+agree on the header), and `session_output.py` writes the per-session summary
+(`--session-output`, default `<--output stem>_sessions.csv`). `cached tokens` is
+`Request.first_prefix_cache_hit`, fixed at the first admission as vLLM's
+`num_cached_tokens` is; `prefix_cache_hit` itself is rewritten at every admission. A run
+without sessions writes exactly the columns it always did, which is what keeps the
+`bench/examples` digests unchanged.
 
 **Time advancement:** When all instances are idle but deferred sub-requests have future
 arrival times (tool calls still running), `serving/__main__.py` advances `current` to the next pending
@@ -3293,7 +3307,10 @@ than assuming only the stack and catalog resolvers can affect simulation.
    entry's `outputs/sim.csv` and `validation/summary.txt` and checks both md5s.
    Anything that moved is printed as a markdown table for the PR.
    `--clocks-only` skips stage 2, `--list` names the scenarios, `--update`
-   rewrites the baselines, `--help` prints the rest.
+   rewrites the baselines, `--help` prints the rest. A scenario named in the
+   `DIGESTED` array (`session_output`) also md5-checks its `--output` and
+   `--session-output` files, kept as `output:<name>` and `sessions:<name>` lines in
+   the baselines, because a total clock cannot show columns or a summary.
    **Run it after every commit that touches `serving/`** — it is cheap enough,
    and it is how the 8-of-19 regression on the perf branch was caught.
 2. For the *size* of an accuracy change, not just its presence:

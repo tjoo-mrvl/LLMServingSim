@@ -82,9 +82,13 @@ The repo ships
 sessions for `Qwen3-30B-A3B-Instruct-2507`, arriving at 0.2
 sessions/second.
 
-A typical session in this file has 8-15 sub-requests with input
-lengths in the 1000-3000 token range and tool durations of 50-300 ms
-(the wait while pytest runs, etc).
+The file holds 765 calls, about 15 per session (the first session has
+20). Prompts run from about 1.2K to 21.6K tokens (mean about 5.7K) and
+tool durations from 0 to about 33 s. Its token ids are 141 short of
+`input_toks` in every call, and its output ids cover 0-95% of
+`output_toks`, so the loader logs a mismatch warning for it and its
+prefix-cache hits follow the ids, not the counts (see
+**[JSONL format → What the loader does and does not check](./jsonl-format#what-the-loader-does-and-does-not-check)**).
 
 Run it with the bundled DP+EP MoE config:
 
@@ -97,8 +101,24 @@ python -m serving \
   --num-reqs 1
 ```
 
-`--num-reqs 1` means one *session* (which expands to 8-15
-sub-requests). Bump it for longer runs.
+`--num-reqs 1` means one *session* (which expands to 20
+calls for this file's first session). Bump it for longer runs.
+
+## Reading the results
+
+With sessions in the dataset, the per-request CSV gains `session id`,
+`sub_request_index`, `cached tokens` and `preemptions` columns, and a
+per-session summary is written next to it (`--session-output`): calls,
+makespan, LLM time versus tool time, token counts and preemptions. Each
+call's `TTFT` and `latency` are measured from the moment it was
+released, so the tool wait is *not* in them; it is in the session's
+`tool time`. See **[Reading the output](/docs/simulator/reading-output#per-session-summary)**.
+
+For a small file to try this on, `workloads/agentic-mini.jsonl` has four
+short sessions and one flat request, with token ids consistent with the
+counts, and two pairs of sessions sharing a system prompt, so
+cross-session prefix hits show up in `cached tokens`. The regression
+scenario `session_output` runs it.
 
 ## Building your own agentic workload
 

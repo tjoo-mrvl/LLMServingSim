@@ -383,6 +383,10 @@ class Scheduler:
             req.status = RequestStatus.RUNNING
             self.running.append(req)
             self.memory.record_prefix_stats(req)
+            if req.first_prefix_cache_hit is None:
+                # vLLM fixes num_cached_tokens at the first admission; a resume
+                # after a preemption hits again but does not replace it.
+                req.first_prefix_cache_hit = req.prefix_cache_hit
 
             scheduled.append((req, num_new, num_computed))
             token_budget -= num_new
@@ -758,8 +762,10 @@ class Scheduler:
         self.batch_ids += 1
         return self.batch_ids
 
-    def add_request(self, req, is_init=True):
+    def add_request(self, req, is_init=True, session_id=None, sub_request_index=None):
         new_req = Request(*(req), is_init=is_init)
+        new_req.session_id = session_id
+        new_req.sub_request_index = sub_request_index
         # Arrival order, which phase B relies on to stop at the first request
         # that has not arrived yet. Dynamically released agentic sub-requests
         # arrive mid-run, hence insort rather than append.
@@ -831,7 +837,14 @@ class Scheduler:
         return
 
     # save requests information to an output file
-    def save_output(self, output_file, is_append=False):
+    def save_output(self, output_file, is_append=False, session_columns=False):
+        """Write the finished requests, one row each.
+
+        ``session_columns`` adds four columns and is decided once for the whole
+        run by the caller (the dataset has sessions or it does not), never per
+        instance: the instances append to one file, so they must agree on the
+        header. A run without sessions writes exactly the columns it always did.
+        """
         if not os.path.isabs(output_file):
             output_file = f'../{output_file}'
         output_dir = os.path.dirname(output_file)
@@ -841,16 +854,23 @@ class Scheduler:
         with open(output_file, mode=mode, newline='') as file:
             # Initialize the CSV writer
             writer = csv.writer(file)
-            
+
             # Write the column headers
             if not is_append:
-                writer.writerow(['instance id', 'request id', 'model', 'input', 'output', 
-                                'arrival', 'end_time', 'latency', 
-                                'queuing_delay', 'TTFT', 'TPOT', 'ITL'])
-            
+                header = ['instance id', 'request id', 'model', 'input', 'output',
+                          'arrival', 'end_time', 'latency',
+                          'queuing_delay', 'TTFT', 'TPOT', 'ITL']
+                if session_columns:
+                    # cached tokens: the prompt tokens served from the prefix
+                    # cache at the first admission, vLLM's num_cached_tokens.
+                    # A flat request in a mixed file has no session or index.
+                    header += ['session id', 'sub_request_index',
+                               'cached tokens', 'preemptions']
+                writer.writerow(header)
+
             # Write each request's information
             for req in self.done:
-                writer.writerow([
+                row = [
                     req.instance_id,
                     req.id,
                     req.model,
@@ -863,7 +883,15 @@ class Scheduler:
                     req.ttft,
                     req.tpot,
                     req.itl
-                ])
+                ]
+                if session_columns:
+                    row += [
+                        '' if req.session_id is None else req.session_id,
+                        '' if req.sub_request_index is None else req.sub_request_index,
+                        req.first_prefix_cache_hit or 0,
+                        req.num_preemptions,
+                    ]
+                writer.writerow(row)
 
 
 def main():

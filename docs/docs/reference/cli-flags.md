@@ -136,7 +136,8 @@ MiniMax-M3's seven, +6.2% on Qwen3.8-27B.
 | --- | --- | --- | --- |
 | `--dataset` | path | `None` | JSONL workload file. See **[Workloads → JSONL format](/docs/workloads/jsonl-format)** |
 | `--num-reqs` | int | `0` | Entries to load from the dataset (`0` = all). For agentic, each entry is a session |
-| `--output` | path | `None` | Per-request CSV output path. Stdout only if `None`. The literal `{run_id}` is replaced with the active run id |
+| `--output` | path | `None` | Per-request CSV output path. Stdout only if `None`. The literal `{run_id}` is replaced with the active run id. When the dataset holds agentic sessions the CSV gains `session id`, `sub_request_index`, `cached tokens` and `preemptions` columns |
+| `--session-output` | path | `None` | Per-session summary CSV (calls, makespan, LLM and tool time, token counts, preemptions), written only when the dataset holds agentic sessions. Defaults to `<--output stem>_sessions.csv` when `--output` is given. `{run_id}` is replaced as for `--output`. See **[Reading the output](/docs/simulator/reading-output#per-session-summary)** |
 
 ## Run isolation
 

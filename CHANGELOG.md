@@ -7,6 +7,22 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Added
 
+- A run whose dataset holds agentic sessions now says which session each call
+  belongs to. `Request.session_id` and `sub_request_index` were never set, so the
+  per-request CSV could not be joined to its sessions. Only for such datasets, the
+  CSV gains `session id`, `sub_request_index`, `cached tokens` (the first
+  admission's prefix-cache hit, vLLM's `num_cached_tokens`; a resume after a
+  preemption does not replace it) and `preemptions`, decided once for the run so
+  every instance writes the same header. A per-session summary CSV (`--session-output`,
+  by default `<--output stem>_sessions.csv`) gives calls, makespan, LLM time versus
+  tool time, token counts and preemptions. Runs without sessions write exactly the
+  columns they always did, so no committed example digest moves. The bundled
+  `workloads/agentic-mini.jsonl` and the digested `session_output` scenario in
+  `serving/validate.sh` guard it. A scenario listed in `DIGESTED` now also checks
+  the md5 of its output files, because a total clock cannot show columns or a
+  summary. See
+  [Reading the output](https://llmservingsim.ai/docs/simulator/reading-output#per-session-summary).
+
 - The workload loader reports a token-id mismatch. With prefix caching on, it logs
   one summary warning per file when `input_tok_ids` or `output_tok_ids` do not match
   `input_toks` or `output_toks`. The prefix-cache hash chain is built from the ids

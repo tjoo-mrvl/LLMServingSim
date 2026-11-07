@@ -5,11 +5,13 @@ sidebar_position: 8
 
 # Reading the output
 
-The simulator produces three kinds of output:
+The simulator produces these kinds of output:
 
 1. **Per-request CSV** at the path passed via `--output`.
-2. **Throughput log line** printed every `--log-interval` seconds.
-3. **Final power summary** (only if the cluster config has a
+2. **Per-session summary CSV**, only when the dataset holds agentic
+   sessions (`--session-output`, by default next to `--output`).
+3. **Throughput log line** printed every `--log-interval` seconds.
+4. **Final power summary** (only if the cluster config has a
    `power:` block).
 
 This page covers what each one means and how to read them.
@@ -50,14 +52,48 @@ All times are in **nanoseconds**. Divide by `1e9` for seconds, `1e6`
 for milliseconds. Column names use spaces, not underscores; quote
 them in pandas (`df["instance id"]`).
 
-> **Note:** `Request` objects internally also carry `session_id` /
-> `sub_request_index` (for agentic workloads) and per-tier prefix-
-> cache hit counters (`prefix_cache_hit`, `npu_cache_hit`,
-> `storage_cache_hit`). These are tracked in memory and surfaced in
-> the throughput log line, but are **not** written to the per-request
-> CSV today. Use the throughput log (with `--log-interval`) to see
-> aggregate prefix-hit rates; for per-request agentic accounting,
-> read the `Request` objects directly or extend `Scheduler.save_output`.
+When the dataset holds agentic sessions, four more columns follow
+`ITL`. They are decided once for the whole run, so every instance
+writes the same header; a run without sessions writes exactly the
+columns above.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `session id` | string | The session this call belongs to. Empty for a flat request in a mixed file |
+| `sub_request_index` | int | The call's position in its session, from `0`. Empty for a flat request |
+| `cached tokens` | int | Prompt tokens served from the prefix cache at the call's **first** admission, as vLLM's `num_cached_tokens`. A resume after a preemption hits again but does not replace it. `0` without prefix caching |
+| `preemptions` | int | How many times the request was preempted |
+
+> **Note:** the per-tier counters (`prefix_cache_hit`, `npu_cache_hit`,
+> `storage_cache_hit`) are tracked in memory and surfaced in the
+> throughput log line, but only the first-admission total is written to
+> the CSV, in `cached tokens`. Use the throughput log (with
+> `--log-interval`) for aggregate prefix-hit rates.
+
+### Per-session summary
+
+For a dataset with sessions, the simulator also writes one row per
+session to `--session-output` (default: `<--output stem>_sessions.csv`).
+All times are simulated nanoseconds, the clock of the per-request CSV.
+
+| Column | Meaning |
+| --- | --- |
+| `session id` | The session |
+| `calls` | Calls finished |
+| `first arrival` | The first call's arrival |
+| `last end` | The last call's completion |
+| `makespan` | `last end - first arrival` |
+| `llm time` | Sum over calls of `end_time - arrival`, queueing included |
+| `tool time` | Sum over gaps of the next call's arrival minus this call's end, which is the recorded `tool_duration_ns` |
+| `prompt tokens` | Sum of the calls' prompt lengths |
+| `cached tokens` | Sum of the calls' first-admission cache hits |
+| `computed prompt tokens` | `prompt tokens - cached tokens`. Recomputation after a preemption is not included; `preemptions` says whether there was any |
+| `output tokens` | Sum of generated tokens |
+| `preemptions` | Sum over calls |
+
+Calls of a session run one after another, so `makespan` equals
+`llm time + tool time`. Rows are ordered by first arrival, then session
+id.
 
 ### Common derived metrics
 

@@ -32,6 +32,7 @@ from serving.core.trace_generator import *
 from serving.core.pim_model import *
 from serving.core.config_builder import *
 from serving.core.router import *
+from serving.core.session_output import default_session_output_path, save_session_output
 from serving.core.power_model import *
 from serving.core.logger import *
 from serving.core.run_paths import build_run_paths, resolve_run_id
@@ -690,7 +691,14 @@ def main():
                         'If None, requests must be added manually in serving/__main__.py')
     parser.add_argument('--output', type=str, default=None,
                         help='path for per-request CSV output with latency metrics (TTFT, TPOT, ITL). '
-                        'If None, results are printed to stdout only. Supports {run_id} placeholder')
+                        'If None, results are printed to stdout only. Supports {run_id} placeholder. '
+                        'When the dataset holds agentic sessions the CSV also has session id, '
+                        'sub_request_index, cached tokens and preemptions columns')
+    parser.add_argument('--session-output', type=str, default=None,
+                        help='path for the per-session summary CSV (calls, makespan, LLM and tool time, '
+                        'prompt/cached/output tokens, preemptions). Written only when the dataset holds '
+                        'agentic sessions. Defaults to <--output stem>_sessions.csv when --output is '
+                        'given. Supports {run_id} placeholder')
     parser.add_argument('--run-id', type=str, default=None,
                         help='unique id for this simulation run. Intermediate ASTRA-Sim inputs are written under '
                         'astra-sim/inputs/runs/<run-id>. If omitted, a process-unique id is generated')
@@ -743,6 +751,7 @@ def main():
     run_paths = build_run_paths(astra_sim, args.run_id, args.inputs_root)
     args.inputs_root = run_paths.inputs_root
     args.output = _resolve_output_file(args.output, args.run_id)
+    args.session_output = _resolve_output_file(args.session_output, args.run_id)
 
     configure_logger(level=args.log_level)
     logger = get_logger("Main")
@@ -1684,8 +1693,15 @@ def main():
 
     if output_file != None:
         print(f"Saving each request's information to output file: {output_file}")
+        # One decision for every instance: they append to one file, so they
+        # must write the same header.
         for i in range(num_instances):
-            schedulers[i].save_output(output_file, is_append=False if i == 0 else True)
+            schedulers[i].save_output(output_file, is_append=False if i == 0 else True,
+                                      session_columns=router.has_sessions())
+    if router.has_sessions() and (args.session_output or output_file):
+        session_file = args.session_output or default_session_output_path(output_file)
+        print(f"Saving each session's summary to output file: {session_file}")
+        save_session_output(schedulers, session_file)
 
     # --save-trace-text writes the text into the run directory, so keeping it
     # is implied: producing the text and then deleting it would be pointless.
