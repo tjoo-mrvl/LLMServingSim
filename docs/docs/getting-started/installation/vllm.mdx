@@ -92,6 +92,41 @@ The container is named `vllm_docker`. Re-attach later with:
 docker start -ai vllm_docker
 ```
 
+### Using podman instead of Docker
+
+Set `CONTAINER_ENGINE=podman` and the same script launches the same container
+with podman:
+
+```bash
+CONTAINER_ENGINE=podman ./scripts/docker-vllm.sh
+podman start -ai vllm_docker    # re-attach later
+```
+
+Four things differ from Docker, and the script handles each when the engine is
+podman. The Docker command line is unchanged.
+
+| Docker | podman |
+| --- | --- |
+| `--gpus all` | A CDI device, `--device nvidia.com/gpu=all`. The host's administrator creates the CDI specification once with `nvidia-ctk cdi generate`. |
+| A missing bind-mount source is created | A missing source is an error, so the Hugging Face and vLLM cache directories are created first. |
+| Bind mounts readable as is | On an SELinux host a mount is unreadable until its label is relaxed, so the script passes `--security-opt label=disable`. |
+| `vllm/vllm-openai:v0.31.0` | The fully qualified `docker.io/vllm/vllm-openai:v0.31.0`, so podman does not resolve a short name through the host's registry list. |
+
+With podman, `VLLM_GPUS` is `all` or a comma-separated list of GPU indices
+(`VLLM_GPUS=2,3`); the Docker spelling `'"device=2,3"'` is accepted too. If the
+host exposes GPUs another way, `VLLM_GPU_ARGS` replaces the GPU flags outright
+(for either engine):
+
+```bash
+CONTAINER_ENGINE=podman VLLM_GPU_ARGS='--device nvidia.com/gpu=GPU-<uuid>' \
+    ./scripts/docker-vllm.sh
+```
+
+`VLLM_DRY_RUN=1` prints the command a given setting produces, with the token
+redacted, instead of running it. GPU access itself can only be checked on a
+host that has the GPUs and the CDI specification: run `nvidia-smi` inside the
+container first.
+
 ### 3. Verify the install
 
 Inside the container:

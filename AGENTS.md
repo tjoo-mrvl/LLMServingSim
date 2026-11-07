@@ -3053,6 +3053,14 @@ reserves it nor establishes permission or exclusive access.
     quotes are part of the value (`VLLM_GPUS='"device=2,3"'`), and
     without them docker reads the second field as a GPU count. Default
     is every GPU on the host
+  - `CONTAINER_ENGINE=podman` runs the same container with podman. Only
+    then does the script pass a CDI device (`--device nvidia.com/gpu=...`;
+    `VLLM_GPUS` is `all` or indices), create the two cache directories (podman
+    refuses a missing mount source), relax the SELinux label and qualify the
+    image name. `VLLM_GPU_ARGS` replaces the GPU flags for either engine, and
+    `VLLM_DRY_RUN=1` prints the command with the token redacted. The docker
+    command line is byte-identical to before. GPU access under podman needs the
+    host's CDI specification and is not testable without GPUs
   - Mounts the **LLMServingSim repo root** as `/workspace`; container cwd
     is `/workspace`, so `python -m profiler …` etc. work directly
   - Installs `datasets`, `matplotlib`, `pandas` and Torch's declared

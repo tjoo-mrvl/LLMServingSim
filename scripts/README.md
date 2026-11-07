@@ -78,6 +78,13 @@ exclusive GPU availability, and run the acquisition under explicit memory limits
   `docker-vllm.sh` forwards the variable. Do not put credentials in the script.
 - All GPUs are exposed by default. Select only allocated devices with, for
   example, `VLLM_GPUS='"device=0,1"' ./scripts/docker-vllm.sh`.
+- `CONTAINER_ENGINE=podman ./scripts/docker-vllm.sh` runs the same container with
+  podman: GPUs become CDI devices (`VLLM_GPUS=0,1` or `all`), the cache
+  directories are created first, the SELinux label is relaxed and the image name
+  is fully qualified. `VLLM_GPU_ARGS` replaces the GPU flags for hosts that expose
+  GPUs another way, and `VLLM_DRY_RUN=1` prints the command (token redacted)
+  instead of running it. The Docker command line is unchanged. See
+  [Installation → vLLM](https://llmservingsim.ai/docs/getting-started/installation/vllm#using-podman-instead-of-docker).
 - `bench validate` is CPU-only and works in the simulator environment.
   Only recording new vLLM runs requires the GPU environment.
 - `docker-sim.sh` includes SciPy for new three-axis native MoE interpolation.

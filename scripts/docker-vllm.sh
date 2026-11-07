@@ -1,6 +1,7 @@
 #!/bin/bash
 
-# Launch vLLM Docker for profiler / bench / validate.
+# Launch vLLM Docker (or podman) for profiler / bench / validate.
+# CONTAINER_ENGINE=podman selects podman; see "Container engine" below.
 #
 # Mounts the LLMServingSim repo root as /workspace so the profiler,
 # bench, datasets generators, and shared model configs are all visible:
@@ -68,24 +69,98 @@ for spec in ${VLLM_EXTRA_MOUNTS:-}; do
   VLLM_EXTRA_MOUNT_ARGS+=(-v "$spec")
 done
 
-# Which GPUs to expose. Defaults to every GPU on the host; set VLLM_GPUS to a
-# docker device spec to narrow it on a shared machine. Note the inner double
-# quotes — they are required, and are part of the value:
+# Container engine: docker (the default) or podman:
+#     CONTAINER_ENGINE=podman ./scripts/docker-vllm.sh
+# The container is the same; podman differs from docker in four ways that this
+# script handles, and only when CONTAINER_ENGINE=podman (the docker command line
+# is unchanged):
+#   * GPUs are CDI devices (--device nvidia.com/gpu=<index>|all), which the
+#     host's administrator sets up once with `nvidia-ctk cdi generate`.
+#     --gpus is a docker-only flag.
+#   * A bind-mount source that does not exist is an error, where docker creates
+#     it, so the two cache directories below are created first.
+#   * On an SELinux host a bind mount is unreadable from inside the container
+#     unless its label is relaxed: --security-opt label=disable.
+#   * An unqualified image name is resolved through the host's registry list
+#     and may prompt, so podman is given the fully qualified name.
+ENGINE="${CONTAINER_ENGINE:-docker}"
+case "$ENGINE" in
+  docker|podman) ;;
+  *) echo "CONTAINER_ENGINE must be docker or podman (got '$ENGINE')" >&2; exit 2 ;;
+esac
+
+IMAGE="vllm/vllm-openai:v0.31.0"
+ENGINE_ARGS=()
+if [ "$ENGINE" = podman ]; then
+  IMAGE="docker.io/$IMAGE"
+  ENGINE_ARGS+=(--security-opt label=disable)
+fi
+
+# Which GPUs to expose. Defaults to every GPU on the host.
+#
+# docker: set VLLM_GPUS to a docker device spec to narrow it on a shared
+# machine. Note the inner double quotes — they are required, and are part of
+# the value:
 #     VLLM_GPUS='"device=2,3"' ./scripts/docker-vllm.sh
 # Without them docker splits the value on the comma and reads the second field
 # as a GPU *count*, failing with "cannot set both Count and DeviceIDs".
-docker run --name vllm_docker \
-  --gpus "${VLLM_GPUS:-all}" \
-  -it \
-  -e HF_TOKEN="${HF_TOKEN:-}" \
-  -v "$REPO_ROOT":/workspace \
-  --volume "$HOME/.cache/huggingface":/root/.cache/huggingface \
-  --volume "$HOME/.cache/vllm":/root/.cache/vllm \
-  "${VLLM_EXTRA_MOUNT_ARGS[@]+"${VLLM_EXTRA_MOUNT_ARGS[@]}"}" \
-  --shm-size=16g \
-  -w /workspace \
-  --entrypoint /bin/bash \
-  vllm/vllm-openai:v0.31.0 \
+#
+# podman: VLLM_GPUS is `all` or a comma-separated list of GPU indices
+# (VLLM_GPUS=2,3); the docker spelling above is accepted too.
+#
+# Either engine: VLLM_GPU_ARGS replaces the GPU flags outright, for a host that
+# exposes GPUs another way (an OCI hook, a CDI device named by UUID):
+#     VLLM_GPU_ARGS='--device nvidia.com/gpu=GPU-<uuid>' ./scripts/docker-vllm.sh
+GPU_ARGS=()
+if [ -n "${VLLM_GPU_ARGS:-}" ]; then
+  read -ra GPU_ARGS <<< "$VLLM_GPU_ARGS"
+elif [ "$ENGINE" = podman ]; then
+  gpu_spec="${VLLM_GPUS:-all}"
+  gpu_spec="${gpu_spec//\"/}"
+  gpu_spec="${gpu_spec#device=}"
+  if [ "$gpu_spec" = all ]; then
+    GPU_ARGS=(--device nvidia.com/gpu=all)
+  else
+    IFS=, read -ra gpu_ids <<< "$gpu_spec"
+    for gpu_id in "${gpu_ids[@]}"; do
+      GPU_ARGS+=(--device "nvidia.com/gpu=$gpu_id")
+    done
+  fi
+else
+  GPU_ARGS=(--gpus "${VLLM_GPUS:-all}")
+fi
+
+RUN_CMD=("$ENGINE" run --name vllm_docker
+  "${GPU_ARGS[@]}"
+  -it
+  -e HF_TOKEN="${HF_TOKEN:-}"
+  -v "$REPO_ROOT":/workspace
+  --volume "$HOME/.cache/huggingface":/root/.cache/huggingface
+  --volume "$HOME/.cache/vllm":/root/.cache/vllm
+  "${VLLM_EXTRA_MOUNT_ARGS[@]+"${VLLM_EXTRA_MOUNT_ARGS[@]}"}"
+  "${ENGINE_ARGS[@]+"${ENGINE_ARGS[@]}"}"
+  --shm-size=16g
+  -w /workspace
+  --entrypoint /bin/bash
+  "$IMAGE"
   -c "pip install datasets matplotlib pandas 'nvidia-nccl-cu13==2.29.7' \
       && for p in scripts/patches/*.py; do python3 \"\$p\"; done \
-      && exec bash"
+      && exec bash")
+
+# VLLM_DRY_RUN=1 prints the command instead of running it, to check what a
+# CONTAINER_ENGINE / VLLM_GPUS / VLLM_GPU_ARGS setting turns into. The token's
+# value is never printed.
+if [ -n "${VLLM_DRY_RUN:-}" ]; then
+  for arg in "${RUN_CMD[@]}"; do
+    case "$arg" in HF_TOKEN=?*) arg="HF_TOKEN=<redacted>" ;; esac
+    printf '%q ' "$arg"
+  done
+  echo
+  exit 0
+fi
+
+# After the dry-run exit, so a dry run changes nothing on the host.
+if [ "$ENGINE" = podman ]; then
+  mkdir -p "$HOME/.cache/huggingface" "$HOME/.cache/vllm"
+fi
+exec "${RUN_CMD[@]}"

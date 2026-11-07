@@ -10,6 +10,16 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Added
 
+- `scripts/docker-vllm.sh` runs under podman with `CONTAINER_ENGINE=podman`. GPUs
+  become CDI devices (`VLLM_GPUS=all` or indices), the cache directories are
+  created first because podman refuses a missing mount source, the SELinux label is
+  relaxed for bind mounts, and the image name is fully qualified. `VLLM_GPU_ARGS`
+  replaces the GPU flags for hosts that expose GPUs another way, and
+  `VLLM_DRY_RUN=1` prints the command, with the token redacted, instead of running
+  it. The Docker command line is unchanged. GPU access under podman depends on the
+  host's CDI specification and needs a GPU host to check. See
+  [Installation → vLLM](https://llmservingsim.ai/docs/getting-started/installation/vllm#using-podman-instead-of-docker).
+
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch
   reserve that grows with the row count must fit, and a point that does not now

@@ -168,7 +168,8 @@ docker rm -f servingsim_docker
 ./scripts/docker-sim.sh
 ```
 
-Same idea for `vllm_docker`.
+Same idea for `vllm_docker`. With `CONTAINER_ENGINE=podman`, use `podman` in
+place of `docker` in these commands.
 
 ## Missing profile data
 
