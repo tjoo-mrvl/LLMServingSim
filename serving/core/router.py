@@ -4,6 +4,11 @@ import random
 from .logger import get_logger
 
 
+def _new_id_stats():
+    return dict(with_ids=0, mismatched=0, in_short=0, in_long=0,
+                out_short=0, out_long=0)
+
+
 class Router:
     def __init__(
             self,
@@ -30,6 +35,7 @@ class Router:
         self._pending_idx = 0
         self._enable_prefix_caching = False
         self._is_init = True
+        self._id_stats = None   # token-id vs count tally while a file loads
 
         # Agentic session dependency tracking
         self._deferred_sessions = {}     # session_id -> session state dict
@@ -111,13 +117,19 @@ class Router:
         pending queue. Subsequent sub-requests are released dynamically
         via notify_request_completed() when predecessors finish.
         """
+        dataset_name = path
         path = f'../{path}'
         self._enable_prefix_caching = enable_prefix_caching
         self._is_init = is_init
         loaded_lines = 0
+        # The ids are only read when prefix caching is on, so only then is a
+        # mismatch with the counts worth reporting.
+        self._id_stats = _new_id_stats() if enable_prefix_caching else None
 
         with open(path) as f:
             for line in f:
+                if not line.strip():
+                    continue    # a trailing blank line is not a request
                 if self.req_num > 0 and loaded_lines >= self.req_num:
                     break
                 row = json.loads(line)
@@ -135,9 +147,56 @@ class Router:
                          "(%d agentic sessions deferred)",
                          len(self._pending_requests),
                          len(self._deferred_sessions))
+        self._warn_token_id_mismatch(dataset_name)
+
+    def _tally_token_ids(self, call):
+        """Compare one call's id lists with its counts, for the load summary.
+
+        Advisory only: what the simulator does with the ids is unchanged. A call
+        without ``input_tok_ids`` is deliberately count-only and is not tallied.
+        """
+        stats = self._id_stats
+        if stats is None or not call.get('input_tok_ids'):
+            return
+        stats['with_ids'] += 1
+        n_in_ids = len(call['input_tok_ids'])
+        n_out_ids = len(call.get('output_tok_ids') or ())
+        in_short = n_in_ids < int(call['input_toks'])
+        in_long = n_in_ids > int(call['input_toks'])
+        out_short = n_out_ids < int(call['output_toks'])
+        out_long = n_out_ids > int(call['output_toks'])
+        stats['in_short'] += in_short
+        stats['in_long'] += in_long
+        stats['out_short'] += out_short
+        stats['out_long'] += out_long
+        stats['mismatched'] += in_short or in_long or out_short or out_long
+
+    def _warn_token_id_mismatch(self, dataset_name):
+        """One warning per file when its ids do not match its counts.
+
+        The prefix-cache hash chain is built from the ids alone
+        (``kv_cache_manager.request_block_hashes``): the counts only cap how far
+        a lookup may reach. A prompt token without an id can therefore never hit
+        or be stored, and output ids shorter than the output hide the reuse of
+        generated text by the next turn. Both change the simulated hit rate
+        without any error, which is why this is reported.
+        """
+        stats, self._id_stats = self._id_stats, None
+        if stats is None or not stats['mismatched']:
+            return
+        self.logger.warning(
+            "%s: token ids differ from the counts in %d of %d calls that carry "
+            "ids. Prefix caching hashes only the ids, so the simulated hit "
+            "rate follows them and not the counts. Input ids shorter than "
+            "input_toks: %d calls, longer: %d. Output ids shorter than "
+            "output_toks (or missing): %d calls, longer: %d.",
+            dataset_name, stats['mismatched'], stats['with_ids'],
+            stats['in_short'], stats['in_long'],
+            stats['out_short'], stats['out_long'])
 
     def _load_flat_request(self, row, enable_prefix_caching):
         """Load a single flat request into pending queue."""
+        self._tally_token_ids(row)
         req_id = self._next_request_id
         self._next_request_id += 1
         req_data = {
@@ -156,6 +215,8 @@ class Router:
         sub_reqs = row['sub_requests']
         if not sub_reqs:
             return 0
+        for sub in sub_reqs:
+            self._tally_token_ids(sub)
         session_id = row.get('session_id', f'session_{self._next_request_id}')
         base_id = self._next_request_id
         self._next_request_id += len(sub_reqs)

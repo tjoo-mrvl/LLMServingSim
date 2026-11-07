@@ -165,7 +165,8 @@ in a Qwen3 simulation, the token streams are entirely different.
 `router.load_requests()` is deliberately thin. It reads each line with
 `json.loads`, dispatches on the presence of `sub_requests`, and indexes
 the fields it needs directly. There is **no validation pass**, and no
-line-numbered error reporting.
+line-numbered error reporting. Blank lines are skipped, and one advisory
+warning covers the token ids (below).
 
 What that means in practice:
 
@@ -173,7 +174,8 @@ What that means in practice:
 | --- | --- |
 | Missing `input_toks` / `output_toks` / `arrival_time_ns` | `KeyError` on that field, with a bare traceback and no line number |
 | Non-integer token counts | `int()` coerces silently where it can (`"133"` works, `13.7` truncates), raises `ValueError` otherwise |
-| `len(input_tok_ids) != input_toks` | Accepted. Changes only how much of the prompt is hashable |
+| `len(input_tok_ids) != input_toks`, or output ids that do not match `output_toks` | Accepted, and nothing about the run changes. The loader logs **one summary warning per file** (calls affected, and how many have short or long input and output ids) when prefix caching is on. The hash chain is built from the ids alone, so a prompt token without an id can never hit or be stored, and output ids shorter than the output hide the reuse of generated text by the next turn. A call with no `input_tok_ids` at all is treated as deliberately count-only and is not counted |
+| A blank line | Skipped. It is not a request and does not count toward `--num-reqs` |
 | Negative `arrival_time_ns` | Accepted. The request sorts to the front and is routed on the first iteration |
 | Empty `sub_requests` | Line skipped silently, contributing no requests |
 | Duplicate `session_id` | The later session **overwrites** the earlier one in `_deferred_sessions`. Completions from *either* session then release the later session's sub-requests, so the earlier chain never advances and the later one is driven twice |

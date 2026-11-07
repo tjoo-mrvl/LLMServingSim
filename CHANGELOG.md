@@ -7,6 +7,17 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Added
 
+- The workload loader reports a token-id mismatch. With prefix caching on, it logs
+  one summary warning per file when `input_tok_ids` or `output_tok_ids` do not match
+  `input_toks` or `output_toks`. The prefix-cache hash chain is built from the ids
+  alone, so a prompt token without an id can never hit and output ids shorter than
+  the output hide cross-turn reuse, and neither raised an error before. Nothing
+  about the run changes, so no clock or digest moves; the tracked Qwen SWE-bench
+  file, whose ids differ from its counts in every call, now says so. The loader also
+  skips blank lines, as the bench loader already did, instead of failing on a
+  trailing one unless `--num-reqs` stopped it first. See
+  [JSONL format → What the loader does and does not check](https://llmservingsim.ai/docs/workloads/jsonl-format#what-the-loader-does-and-does-not-check).
+
 - `scripts/docker-vllm.sh` runs under podman with `CONTAINER_ENGINE=podman`. GPUs
   become CDI devices (`VLLM_GPUS=all` or indices), the cache directories are
   created first because podman refuses a missing mount source, the SELinux label is
