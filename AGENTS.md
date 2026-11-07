@@ -1873,9 +1873,23 @@ agree on the header), and `session_output.py` writes the per-session summary
 without sessions writes exactly the columns it always did, which is what keeps the
 `bench/examples` digests unchanged.
 
-**Time advancement:** When all instances are idle but deferred sub-requests have future
-arrival times (tool calls still running), `serving/__main__.py` advances `current` to the next pending
-arrival time to avoid busy-looping.
+**Time advancement:** The simulated clock lives in ASTRA-Sim, and the frontend reads it from
+every report (`current = cycle + time_offset`). While nothing runs ASTRA-Sim advances it 1 ms
+per pass (`EventQueue::add_current_time`) and asks every idle NPU again, so a 60 s tool wait
+used to cost 60,000 passes, each answered "pass". `_idle_ticks_to_skip` lets the frontend add
+that gap to `time_offset` instead, when nothing is waiting, running or in flight on any
+instance, no DP round is queued (so every skipped `schedule()` would have returned None and
+no ASTRA-Sim event is pending), and the next arrival is more than one step away. The jump
+lands on the same 1 ms grid as the steps it replaces and stops at the one that picks the
+arrival up, so every pickup time is exactly what it was; it stops short of the next periodic
+log boundary, so each heartbeat line prints at the first handshake past it, as before; and
+ASTRA-Sim still takes its own next step after the answer, hence the "minus one". Anything
+sent *to* ASTRA-Sim comes back out of the offset: the `pass <deadline>` is compared against
+ASTRA-Sim's own clock. Results do not change (`long_wait*` scenarios, digested including
+the heartbeat); only the idle round trips go, about 3x faster on a run that is mostly
+waiting. The old jump set `current` in the idle branch and did nothing: the next report
+overwrote it. Do not skip steps while ASTRA-Sim has a pending event; its clock then moves
+to that event, not by 1 ms, and the grid above no longer holds.
 
 ### Scheduler and memory model
 - `scheduler.py` follows vLLM V1's `schedule()` shape: a persistent `self.running` set is

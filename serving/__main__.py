@@ -73,7 +73,50 @@ def _pad_dp_round(round_batches, runtime_configs):
     return max(sizes), sum(sizes), min(sizes)
 
 
-def _pass_response(router, current, state_changed=False):
+# ASTRA-Sim's idle step. When its event queue is empty it advances the clock by
+# this much per pass and asks every idle NPU again (``EventQueue::add_current_time``,
+# astra-sim/extern/network_backend/analytical/common/event-queue/EventQueue.cpp).
+_IDLE_TICK_NS = 1_000_000
+
+
+def _idle_ticks_to_skip(router, schedulers, dp_pending, dp_ready_workloads,
+                        current, next_log_ns):
+    """Idle ASTRA-Sim steps the simulated clock can jump over, without moving anything.
+
+    The clock lives in ASTRA-Sim and the frontend reads it from every report
+    (``current = cycle + time_offset``). While nothing runs it advances 1 ms per
+    pass, and each pass costs a round of messages per idle NPU: a 60 s wait is
+    60,000 of them, every one answered "pass". The frontend can skip them by
+    adding the gap to ``time_offset`` instead, as long as everything it would
+    have observed is unchanged:
+
+    * Nothing is running, waiting or in flight on any instance, and no
+      data-parallel round is queued, so every skipped ``schedule()`` would have
+      returned None and no ASTRA-Sim event is pending (its idle step only runs
+      when its queue is empty).
+    * The jump lands on the same 1 ms grid as the steps it replaces, and stops
+      at the step that picks the next arrival up, so a request is picked up at
+      exactly the time it was.
+    * It stops short of the next periodic log boundary, so a heartbeat is still
+      printed at the first handshake past it, with the state of that moment.
+
+    ASTRA-Sim still takes its own next step after the answer, so the jump is the
+    steps to the target minus that one. Returns 0 when it cannot skip any.
+    """
+    if any(not sched.is_request_empty() for sched in schedulers):
+        return 0
+    if dp_ready_workloads or any(queue for members in dp_pending.values()
+                                 for queue in members.values()):
+        return 0
+    arrival = router.get_next_pending_arrival()
+    if arrival is None or arrival <= current:
+        return 0
+    steps_to_arrival = -(-(arrival - current) // _IDLE_TICK_NS)
+    steps_to_log = int((next_log_ns - current) // _IDLE_TICK_NS)
+    return max(min(steps_to_arrival, steps_to_log) - 1, 0)
+
+
+def _pass_response(router, current, state_changed=False, time_offset=0):
     """The "pass" answer, carrying the next known arrival when there is one.
 
     ASTRA-Sim stops re-asking an NPU that passed until either some NPU
@@ -83,6 +126,9 @@ def _pass_response(router, current, state_changed=False):
     decision. Without the deadline an idle instance would stay suppressed
     past an arrival it should have admitted, in the case where every other
     instance is still mid-batch and so no report is coming.
+
+    The deadline is compared against ASTRA-Sim's own clock, which is the
+    frontend's ``current`` minus ``time_offset``.
 
 ``state_changed=True`` sends ``pass -1``: this pass altered scheduler
     state, so it is not idempotent and re-asking is not a wasted question.
@@ -97,7 +143,7 @@ def _pass_response(router, current, state_changed=False):
     nxt = router.get_next_pending_arrival()
     if nxt is None or nxt <= current:
         return "pass"
-    return f"pass {int(nxt)}"
+    return f"pass {int(nxt) - time_offset}"
 
 
 def _runtime_limit(value):
@@ -986,6 +1032,10 @@ def main():
 
     # Simulator start
     current = 0 # current tick of the system
+    # What the frontend has added to ASTRA-Sim's clock by skipping idle steps
+    # (_idle_ticks_to_skip). Every time read from ASTRA-Sim goes through it, and
+    # every time sent to it comes back out of it.
+    time_offset = 0
     sys = 0 # current system id (NPU id)
     id = 0 # id of the request
     is_prefill_done = False # flag to check if prefill is done
@@ -1097,7 +1147,7 @@ def main():
         if out_dict != None:
             sys = out_dict['sys']
             id = out_dict['id']
-            current = out_dict['cycle']
+            current = out_dict['cycle'] + time_offset
 
         # Route newly arrived requests to instances based on current load
         if dataset is not None:
@@ -1564,7 +1614,7 @@ def main():
                 if not all_dp_empty:
                     # Other DP members still have work — keep this instance alive for dummy waves
                     if not responded:
-                        controller.write_flush(p, _pass_response(router, current))
+                        controller.write_flush(p, _pass_response(router, current, time_offset=time_offset))
                     flush.stdout.flush()
                     continue
 
@@ -1592,17 +1642,19 @@ def main():
                 break
             controller.write_flush(p, "done") # make done instances to sleep
         elif new_req == None and not responded:
-            # If all instances are idle but deferred sessions have pending
-            # requests with future arrival times (tool calls still running),
-            # advance current time so the next iteration can pick them up.
-            # Built before the jump below: _pass_response compares against
-            # the clock ASTRA-Sim is actually at, not the one we skip to.
-            pass_msg = _pass_response(router, current)
-            if router.has_deferred_sessions() or router.has_pending_requests():
-                next_arrival = router.get_next_pending_arrival()
-                if next_arrival is not None and next_arrival > current:
-                    current = next_arrival
-            controller.write_flush(p, pass_msg)
+            # Nothing to run for this NPU. If nothing runs anywhere and the next
+            # arrival (a request, or a session's next call after its tool wait)
+            # is more than one ASTRA-Sim idle step away, jump over the steps in
+            # between: ASTRA-Sim would otherwise tick 1 ms at a time, a round of
+            # messages per idle NPU, answering "pass" to every one. See
+            # _idle_ticks_to_skip for what keeps every result identical.
+            #
+            # This replaces a jump that set ``current`` here and had no effect:
+            # the next report overwrote it with ASTRA-Sim's own clock.
+            time_offset += _IDLE_TICK_NS * _idle_ticks_to_skip(
+                router, schedulers, dp_pending, dp_ready_workloads,
+                current, last_log + INTERVAL)
+            controller.write_flush(p, _pass_response(router, current, time_offset=time_offset))
         
         # flush
         flush.stdout.flush()

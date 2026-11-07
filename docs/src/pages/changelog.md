@@ -187,6 +187,23 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Changed
 
+- Idle time is skipped instead of stepped through. While nothing runs, ASTRA-Sim
+  advances the simulated clock 1 ms at a time and the frontend answers "pass" to
+  every step, for every idle NPU: a tool wait of 60 s was 60,000 rounds of messages.
+  The documented jump to the next arrival never took effect, because the next report
+  overwrote it with ASTRA-Sim's own clock. The frontend now keeps an offset on top of
+  that clock and adds the gap to it when nothing is waiting, running or in flight on
+  any instance and no data-parallel round is queued. The jump stays on the same 1 ms
+  grid, stops at the step that picks the next arrival up and stops short of the next
+  periodic log boundary, and the `pass <deadline>` sent to ASTRA-Sim is converted back
+  to its clock, so results are unchanged: the eight digested scenarios reproduce every
+  clock, per-request, per-session and heartbeat digest recorded with the old stepping,
+  and so do the power and energy lines. A mostly-idle run is about three times faster
+  (a closed loop with 60 s of setup and 20 s of teardown per task: 17.7 s to 5.6 s on one
+  instance, 33.9 s to 9.7 s with tensor and pipeline parallel). Python only: no change to
+  ASTRA-Sim and no rebuild. See
+  [Request lifecycle → Stage 2](https://llmservingsim.ai/docs/simulator/request-lifecycle#stage-2-waiting-for-arrival-time).
+
 - A long session run holds less memory and does less work per step. The scheduler
   no longer walks every indexed block hash of the cache pool on each step to fill
   `Batch.kv_size`, which nothing reads. The token ids a call carries are dropped

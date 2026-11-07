@@ -81,9 +81,17 @@ forward as ASTRA-Sim returns cycle counts. Once `current >=
 request.arrival_time_ns`, `router.route_arrived_requests(current)`
 pulls the request out of `_pending_requests`.
 
-If all instances are idle but there are pending requests in the
-future, `__main__.py` advances `current` directly to the next pending
-arrival time to avoid busy-looping.
+While nothing runs, ASTRA-Sim's own clock advances 1 ms per step, and
+each step costs a round of messages with the frontend. If all instances
+are idle (nothing waiting, running or in flight) and the next pending
+arrival is more than one step away, `__main__.py` skips the steps in
+between by adding the gap to an offset it applies to every time it reads
+from ASTRA-Sim. The jump stays on the same 1 ms grid and stops at the
+step that picks the arrival up, so the request is picked up at the same
+simulated time as without the skip, and the results do not change; only
+the idle round trips go. On a run that is mostly waiting, such as a
+closed loop with 60 s of VM setup per task, that is about three times
+faster.
 
 ## Stage 3, Routed to an instance
 

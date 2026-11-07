@@ -273,8 +273,11 @@ The simulator exits when, simultaneously:
 - `Router.has_deferred_sessions()` returns `False` (no agentic sessions
   waiting on tool calls).
 
-If only the third is non-empty, the main loop fast-forwards `current`
-to the next pending arrival time and resumes.
+If only the third is non-empty, the main loop skips ASTRA-Sim's idle
+1 ms steps up to the one that picks the next pending arrival up, and
+resumes there. Nothing observable changes: the arrival is picked up at the
+same simulated time as when every step was taken (see
+[Request lifecycle](../request-lifecycle#stage-2-waiting-for-arrival-time)).
 
 ## What the scheduler hands back
 
