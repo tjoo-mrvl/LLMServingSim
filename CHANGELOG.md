@@ -13,8 +13,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   everything else is done, on a single instance, tensor and pipeline parallel, data
   parallel with pipeline, MoE data and expert parallel, P/D, and a shared CPU prefix
   pool. They are digested, so every request's pickup time is checked and not only
-  the final clock. Their baselines were recorded with the idle clock as it is today,
-  stepping 1 ms at a time, to hold a change to that clock to identical results.
+  the final clock, and so are the periodic heartbeat lines of the log, which
+  `bench validate` parses for its running/waiting plots. Their baselines were
+  recorded with the idle clock as it is today, stepping 1 ms at a time, to hold a
+  change to that clock to identical results.
 
 - `--max-concurrent-sessions N` runs agentic sessions in a closed loop, the way a
   harness with N workers does (BFCL `--num-threads`, OSWorld `num_envs`). Sessions

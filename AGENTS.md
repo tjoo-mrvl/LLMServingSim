@@ -3317,8 +3317,11 @@ than assuming only the stack and catalog resolvers can affect simulation.
    rewrites the baselines, `--help` prints the rest. A scenario named in the
    `DIGESTED` array (`session_output`, `closed_loop` and the six `long_wait*` idle-clock
    scenarios) also md5-checks its `--output` and
-   `--session-output` files, kept as `output:<name>` and `sessions:<name>` lines in
-   the baselines, because a total clock cannot show columns or a summary.
+   `--session-output` files and the periodic heartbeat lines of its log (`Avg prompt
+   throughput`, `Running Instance`, `Node[`), kept as `output:<name>`,
+   `sessions:<name>` and `heartbeat:<name>` lines in the baselines, because a total
+   clock cannot show columns, a summary, or the times the heartbeat is stamped with
+   (`bench validate` parses it for its running/waiting plots).
    **Run it after every commit that touches `serving/`** — it is cheap enough,
    and it is how the 8-of-19 regression on the perf branch was caught.
 2. For the *size* of an accuracy change, not just its presence:

@@ -74,7 +74,8 @@ MINI=workloads/agentic-mini.jsonl
 LONGWAIT=workloads/agentic-long-wait.jsonl
 
 # Scenarios whose output files are digested in addition to their clock: the
-# per-request CSV (output:<name>) and the per-session summary (sessions:<name>).
+# per-request CSV (output:<name>), the per-session summary (sessions:<name>) and
+# the periodic heartbeat lines of the log (heartbeat:<name>).
 # For behaviour a total clock cannot show -- columns, labels, summaries. The run
 # is given --output and --session-output under LOG_DIR; the digests are stored
 # in the baselines file next to the clocks.
@@ -363,7 +364,12 @@ for entry in "${SCENARIOS[@]}"; do
     fi
 
     if [[ $digested -eq 1 ]]; then
-        for pair in "output|$LOG_DIR/$name.csv" "sessions|$LOG_DIR/$name.sessions.csv"; do
+        # The periodic heartbeat (throughput, then per-instance and per-node
+        # lines): bench validate parses it for its running/waiting plots, so its
+        # lines and the times they are stamped with must not move either.
+        sed 's/\x1b\[[0-9;]*m//g' "$log" \
+            | grep -E 'Avg prompt throughput|Running Instance|Node\[' > "$LOG_DIR/$name.heartbeat"
+        for pair in "output|$LOG_DIR/$name.csv" "sessions|$LOG_DIR/$name.sessions.csv" "heartbeat|$LOG_DIR/$name.heartbeat"; do
             IFS='|' read -r kind f <<< "$pair"
             got=$(md5sum "$f" 2>/dev/null | cut -d' ' -f1)
             [[ -n $got ]] && results+=("$kind:$name $got")
@@ -464,7 +470,7 @@ if [[ $UPDATE -eq 1 ]]; then
         # md5 of the output files of the DIGESTED scenarios. One that did not run
         # keeps its recorded digests.
         for d in "${DIGESTED[@]}"; do
-            for kind in output sessions; do
+            for kind in output sessions heartbeat; do
                 v=$(awk -v k="$kind:$d" '$1 == k { print $2 }' <<< "$ran_clocks")
                 [[ -z $v ]] && v=$(expected_of "$kind:$d")
                 [[ -n $v ]] && printf '%s:%s %s\n' "$kind" "$d" "$v"
