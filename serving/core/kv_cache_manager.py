@@ -428,9 +428,6 @@ class TieredKVCacheManager:
         self._write_through_bytes = 0
         return recall, write_through
 
-    def npu_used_bytes(self):
-        return self.npu_pool.used_bytes()
-
     def usage(self):
         return self.npu_pool.usage()
 

@@ -582,7 +582,9 @@ class Scheduler:
 
         batch = Batch(self.get_batch_id(), self.model, total_len, kv_len, q_list, k_list,
                       num_prefill, num_decode, prefill_q_list, prefill_k_list, decode_k_list,
-                      current, self.kv.npu_used_bytes(), 0, recall_bytes,
+                      # kv_size is 0: nothing reads it, and filling it walked every
+                      # indexed block hash of the pool on every step.
+                      current, 0, 0, recall_bytes,
                       pd_kv_send_tokens=pd_kv_send_tokens,
                       # One shot per batch, so a mixed batch takes the longest
                       # decode query -- the kernel is launched for the whole
@@ -726,6 +728,11 @@ class Scheduler:
                 self.kv.free(req)
                 req.add_latency(finish)
                 self._retire(req)
+                # Nothing reads the ids or hashes of a finished request, and
+                # ``done`` keeps it for the whole run. Only here, not where a
+                # prefill instance retires a request above: that one is handed
+                # to a decode instance, which hashes it again.
+                req.release_token_ids()
                 self.done.append(req)
                 end_reqs.append(req)
 

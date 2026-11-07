@@ -145,6 +145,18 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Changed
 
+- A long session run holds less memory and does less work per step. The scheduler
+  no longer walks every indexed block hash of the cache pool on each step to fill
+  `Batch.kv_size`, which nothing reads. The token ids a call carries are dropped
+  once their last reader is done with them: a row's ids once the call is released
+  to a scheduler (immediately when prefix caching is off, since they are never
+  read), and a finished request's ids and block hashes at completion. A prefill
+  instance still keeps them, because it hands the request to a decode instance.
+  Results do not change. The whole workload file is still read up front, so the
+  peak is reached at load, at roughly one Python int (about 36 bytes) per token id,
+  and falls as calls finish. See
+  [Agentic sessions → Gotchas](https://llmservingsim.ai/docs/workloads/agentic-sessions#gotchas).
+
 - Native MoE component acquisition picks the expert format from the routed
   experts' own vLLM quant method instead of the checkpoint's quantization
   config, so experts a quantized checkpoint leaves unquantized (on

@@ -206,6 +206,15 @@ with agentic sessions.
    could hop between instances in a multi-instance config. If you
    want sticky session-to-instance affinity, use `CUSTOM` routing
    (see `serving/core/router.py`).
+5. **Memory follows the token ids.** The loader reads the whole file
+   before the run starts, so the peak is reached at load, at roughly one
+   Python integer (about 36 bytes, an estimate) per token id: a trace of
+   thousands of calls at tens of thousands of tokens each takes
+   gigabytes. The ids are then released as the run goes: a call's ids
+   once it has been handed to a scheduler (at load, when prefix caching
+   is off and they are never read), and a finished request's ids and
+   block hashes at completion. A prefill instance in a P/D pair keeps its
+   ids, because the decode instance hashes the request again.
 
 ## What's next
 

@@ -77,9 +77,22 @@ class Request:
         self.session_id = None
         self.sub_request_index = None
 
+    def release_token_ids(self):
+        """Drop the token ids and block hashes of a request that has finished.
+
+        They are the largest thing a request holds (a Python int per token),
+        and ``Scheduler.done`` keeps every finished request until the run ends.
+        ``block_hashes`` becomes the empty chain, not None, so a stray lookup
+        reads "nothing to match" and never rebuilds a chain from ids it no
+        longer has.
+        """
+        self.input_hash_ids = None
+        self.output_hash_ids = None
+        self.block_hashes = []
+
     # to print the request information
     def __str__(self):
-        return str(self.__dict__) 
+        return str(self.__dict__)
 
     def add_latency(self, end_time):
         self.end_time = end_time

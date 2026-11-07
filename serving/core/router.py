@@ -245,7 +245,25 @@ class Router:
         self._pending_requests.append(req_data)
         self._request_to_session[base_id] = (session_id, 0)
 
+        # The ids now live in req_data alone. Without prefix caching they are
+        # never read, so no sub-request keeps them while it waits to be released.
+        # A later sub-request's ids are dropped when it is released.
+        for sub in (sub_reqs if not enable_prefix_caching else sub_reqs[:1]):
+            self._drop_token_ids(sub)
+
         return len(sub_reqs)
+
+    @staticmethod
+    def _drop_token_ids(call):
+        """Forget a call's id lists once their only reader has them.
+
+        The router keeps every loaded row for the whole run (``_pending_requests``
+        by index, ``_deferred_sessions`` until a session ends), so ids left in a
+        row are held until the run ends even after the call has finished. The
+        row keeps its counts and ``tool_duration_ns``, which are read later.
+        """
+        call.pop('input_tok_ids', None)
+        call.pop('output_tok_ids', None)
 
     def route_arrived_requests(self, current_time_ns):
         """Route requests that have arrived by current_time_ns to instances.
@@ -275,6 +293,9 @@ class Router:
                     req_data['input_toks'], req_data['output_toks'],
                     req_data['arrival_time_ns'], sched.instance_id,
                 ], is_init=self._is_init)
+            # The request holds the ids now; this row would keep them to the end.
+            req_data.pop('input_hash_ids', None)
+            req_data.pop('output_hash_ids', None)
 
             self._pending_idx += 1
             routed += 1
@@ -340,6 +361,7 @@ class Router:
             self._insert_pending_sorted(req_data)
             self._request_to_session[next_id] = (session_id, next_idx)
             session['next_index'] = next_idx + 1
+            self._drop_token_ids(next_sub)
         else:
             # Session complete — all sub-requests have been released
             del self._deferred_sessions[session_id]
