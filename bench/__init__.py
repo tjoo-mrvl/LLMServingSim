@@ -4,15 +4,24 @@
     Run a vLLM serving benchmark against a given dataset/model/engine config
     and write per-request timestamps + per-tick metrics under bench/results/.
 
+``python -m bench serve``
+    Serve a model with vLLM's own OpenAI server on the same engine ``run``
+    builds, and record every call a client makes: exact prompt and output token
+    ids, engine timestamps, prefix-cache hit, preemptions. For harnesses (BFCL,
+    OSWorld) that decide each request from the last answer and so cannot be
+    replayed from a file.
+
 ``python -m bench validate``
     Compare a finished bench run against simulator output for the same
     dataset/cluster, produce throughput / running-waiting / latency-CDF
     plots and a numeric TTFT/TPOT/throughput summary.
 
 Module map:
-    __main__.py                 CLI dispatch (run / validate)
+    __main__.py                 CLI dispatch (run / serve / validate)
     core/                       internals
         runner.py               AsyncLLM driver (vLLM v1)
+        serve.py                bench serve: vLLM's API server on bench's engine
+        call_recorder.py        records every call the server serves (calls.jsonl)
         recorder.py             writes meta.json / requests.jsonl / timeseries.csv
         stat_logger.py          custom vLLM StatLoggerBase that fills timeseries
         validate.py             bench-vs-sim comparison

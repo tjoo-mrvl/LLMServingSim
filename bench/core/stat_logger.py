@@ -35,6 +35,28 @@ class _Sample:
     engine_idx: int
 
 
+@dataclass
+class _Step:
+    """One engine step, from ``SchedulerStats.iteration_details``.
+
+    vLLM fills that in only when the engine runs with
+    ``enable_logging_iteration_details``, which changes engine configuration, so
+    ``bench serve --record-steps`` turns both on together.
+    """
+    t: float                    # seconds since logger creation, like _Sample.t
+    engine_idx: int
+    iteration_index: int
+    num_ctx_requests: int       # requests in the step that have prompt tokens to compute
+    num_ctx_tokens: int
+    num_generation_requests: int
+    num_generation_tokens: int
+    elapsed_ms: float           # as vLLM measures it (SchedulerIterationDetails)
+    num_running: int
+    num_waiting: int
+    kv_cache_pct: float
+    num_preempted_reqs: int
+
+
 class BenchStatLogger(StatLoggerBase):
     """Records per-iteration vLLM scheduler stats into an in-memory list.
 
@@ -44,6 +66,10 @@ class BenchStatLogger(StatLoggerBase):
     """
 
     samples: list[_Sample] = []
+    # Per-step trace, kept only when ``record_steps`` is set before the engine
+    # boots (bench serve --record-steps). Off, record() does no extra work.
+    steps: list[_Step] = []
+    record_steps: bool = False
     _t0: float | None = None
 
     def __init__(self, vllm_config: Any, engine_index: int = 0):
@@ -103,8 +129,10 @@ class BenchStatLogger(StatLoggerBase):
             # from the scheduler genuinely trickling a prefill across steps.
             preempted = iteration_stats.num_preempted_reqs
 
+        now = time.monotonic() - (BenchStatLogger._t0 or time.monotonic())
+        engine = engine_idx if engine_idx else self.engine_index
         BenchStatLogger.samples.append(_Sample(
-            t=time.monotonic() - (BenchStatLogger._t0 or time.monotonic()),
+            t=now,
             num_running=running,
             num_waiting=waiting,
             num_prompt_tokens=prompt_toks,
@@ -113,8 +141,28 @@ class BenchStatLogger(StatLoggerBase):
             num_generation_tokens=gen_toks,
             num_preempted_reqs=preempted,
             kv_cache_pct=cache_pct,
-            engine_idx=engine_idx if engine_idx else self.engine_index,
+            engine_idx=engine,
         ))
+        if BenchStatLogger.record_steps:
+            # Read directly, as kv_cache_usage is above: a default would hide a
+            # renamed field. None means the engine was not started with
+            # enable_logging_iteration_details, which the caller reports.
+            details = scheduler_stats.iteration_details
+            if details is not None:
+                BenchStatLogger.steps.append(_Step(
+                    t=now,
+                    engine_idx=engine,
+                    iteration_index=details.iteration_index,
+                    num_ctx_requests=details.num_ctx_requests,
+                    num_ctx_tokens=details.num_ctx_tokens,
+                    num_generation_requests=details.num_generation_requests,
+                    num_generation_tokens=details.num_generation_tokens,
+                    elapsed_ms=details.elapsed_ms,
+                    num_running=running,
+                    num_waiting=waiting,
+                    kv_cache_pct=cache_pct,
+                    num_preempted_reqs=preempted,
+                ))
 
     def log_engine_initialized(self) -> None:
         pass
@@ -122,7 +170,19 @@ class BenchStatLogger(StatLoggerBase):
     @classmethod
     def reset(cls) -> None:
         cls.samples = []
+        cls.steps = []
+        cls.record_steps = False
         cls._t0 = None
+
+    @classmethod
+    def write_steps(cls, path) -> int:
+        """Write the per-step trace as JSON lines. Returns the number of steps."""
+        import json
+        from dataclasses import asdict
+        with open(path, "x") as stream:
+            for step in sorted(cls.steps, key=lambda s: (s.t, s.engine_idx)):
+                stream.write(json.dumps(asdict(step), separators=(",", ":")) + "\n")
+        return len(cls.steps)
 
     @classmethod
     def downsample_to_csv_rows(cls, tick_seconds: float) -> tuple[list[str], list[list]]:

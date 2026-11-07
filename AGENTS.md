@@ -71,9 +71,11 @@ LLMServingSim/
 │   ├── profile-moe-ranks.sh    # One native MoE deployment, one slice process per GPU
 │   └── profile-deepseek-h200.sh # Staged DeepSeek-R1 driver; STAGE=moe calls profile-moe-ranks.sh
 ├── bench/                      # vLLM end-to-end benchmark + sim validation (`python -m bench`)
-│   ├── __main__.py             # CLI dispatch (run / validate)
+│   ├── __main__.py             # CLI dispatch (run / serve / validate)
 │   ├── core/                   # internals
 │   │   ├── runner.py           # AsyncLLM driver, captures RequestStateStats
+│   │   ├── serve.py            # bench serve: vLLM's API server on bench's engine
+│   │   ├── call_recorder.py    # records every call the server serves (calls.jsonl)
 │   │   ├── recorder.py         # writes meta.json / requests.jsonl / timeseries.csv
 │   │   ├── kv_cache_metadata.py # qualified per-engine startup READY capacities
 │   │   ├── execution_metadata.py # Read-only completed worker graph observations
@@ -3228,6 +3230,27 @@ diagnostic inputs while retaining legacy request/timeseries compatibility.
 `--kv-cache-memory-bytes` fixes an explicit per-GPU budget, but comparisons must
 still verify resolved block counts. Dummy weights do not establish equivalent
 backend selection, routing or scheduling for a real checkpoint.
+
+`python -m bench serve` is the capture for harnesses that cannot be replayed from a file
+(BFCL, OSWorld: each request depends on the last answer). It takes vLLM's own `serve`
+flags (`vllm.entrypoints.launchers.cli_args.make_arg_parser`, internal to 0.31) plus
+`--output-dir`, `--tick-seconds` and `--record-steps`, builds the engine `bench run`
+builds (`_bench_compilation_config`, the same worker extension, stat logger,
+`ReadyResponseCapture`, `execution` and `kernels` records, defaults `--seed 42` and
+`--dtype bfloat16`), and serves it through `build_and_serve`. `CallRecorder` replaces
+`AsyncLLM.generate` on the class for the run and writes one line per call as it
+finishes: the prompt is already token ids there, `session_id` has already been read
+from `X-Session-ID`, and DELTA/CUMULATIVE/FINAL_ONLY outputs are accumulated to the
+full output ids. Do not move the recorder to the HTTP layer: ids and the session
+would have to be re-derived. `requests.jsonl` keeps `bench run`'s schema so
+`bench validate` reads a capture unchanged. `--record-steps` needs vLLM's
+`enable_logging_iteration_details`, an engine-configuration change, so it is opt-in
+and its latencies are compared with and without it. Routed experts are refused for
+captures: their size and their handling of prefix-cached tokens are not settled. A
+call whose client went away is `status: aborted` with the ids generated so far; a
+converter must not treat it as a finished call. Shutdown is SIGINT/SIGTERM, which
+vLLM's `serve_http` turns into an engine drain; `meta.json` is written after it, from
+snapshots taken before serving.
 
 `bench/core/kv_cache_metadata.py` observes native READY payloads only during the
 standalone synchronous constructor. Restore the callback before decoding or

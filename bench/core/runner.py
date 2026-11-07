@@ -46,6 +46,28 @@ _ALL_REDUCE_ENV = (
 )
 
 
+def _bench_compilation_config():
+    """The compilation settings every bench engine boots with.
+
+    Retains the benchmark's separate compute/communication decomposition.
+    Backend selection is independent: these two disabled compiler passes do not
+    enforce NCCL-only or disable model-native fused operations. ``bench run`` and
+    ``bench serve`` share this so their engines are configured alike.
+    """
+    from vllm.config import CompilationConfig, PassConfig
+    return CompilationConfig(pass_config=PassConfig(
+        fuse_allreduce_rms=False, fuse_gemm_comms=False,
+    ))
+
+
+def _compilation_config_meta(compilation_config) -> dict:
+    """The part of the compilation config that meta.json records."""
+    return {"pass_config": {
+        name: getattr(compilation_config.pass_config, name)
+        for name in ("fuse_allreduce_rms", "fuse_gemm_comms")
+    }}
+
+
 def _positive_int(value: str) -> int:
     result = int(value)
     if result <= 0:
@@ -247,7 +269,6 @@ def _load_dataset(path: Path, cap: int = 0) -> list[dict]:
 async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Path) -> None:
     # Imports deferred so `validate` / `--help` works without vLLM installed.
     from vllm import AsyncEngineArgs, SamplingParams
-    from vllm.config import CompilationConfig, PassConfig
     from vllm.inputs import TokensPrompt
     from vllm.v1.engine.async_llm import AsyncLLM
 
@@ -282,12 +303,7 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
         "end_to_end_control_eligible": False,
     }} if gate_log is not None else {}
 
-    # Retain the benchmark's separate compute/communication decomposition.
-    # Backend selection is independent: these two disabled compiler passes
-    # do not enforce NCCL-only or disable model-native fused operations.
-    compilation_config = CompilationConfig(pass_config=PassConfig(
-        fuse_allreduce_rms=False, fuse_gemm_comms=False,
-    ))
+    compilation_config = _bench_compilation_config()
     engine_args = AsyncEngineArgs(
         model=args.model,
         tensor_parallel_size=args.tensor_parallel_size,
@@ -311,10 +327,7 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
         enable_return_routed_experts=args.record_routed_experts,
     )
     engine_kwargs_for_meta = _engine_kwargs_for_meta(engine_args)
-    engine_kwargs_for_meta["compilation_config"] = {"pass_config": {
-        name: getattr(compilation_config.pass_config, name)
-        for name in ("fuse_allreduce_rms", "fuse_gemm_comms")
-    }}
+    engine_kwargs_for_meta["compilation_config"] = _compilation_config_meta(compilation_config)
 
     ready_capture = ReadyResponseCapture()
     engine = None

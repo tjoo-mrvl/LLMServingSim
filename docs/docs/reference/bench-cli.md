@@ -5,11 +5,12 @@ title: Bench CLI
 
 # `python -m bench` CLI flags
 
-Complete reference for the vLLM benchmark harness. `bench` has two
-subcommands: `run` replays a workload through real vLLM, `validate`
+Complete reference for the vLLM benchmark harness. `bench` has three
+subcommands: `run` replays a workload through real vLLM, `serve` serves a
+model and records the calls a live harness makes, and `validate`
 compares a finished run against simulator output.
 
-`run` needs the **vLLM GPU environment** (`scripts/docker-vllm.sh`); see
+`run` and `serve` need the **vLLM GPU environment** (`scripts/docker-vllm.sh`); see
 **[Installation → vLLM environment](/docs/getting-started/installation/vllm)**.
 `validate` only reads recorded files and runs on CPU in the simulator
 environment. It neither starts a vLLM engine nor requires a GPU.
@@ -230,6 +231,82 @@ historical runs keep their original fields and recorded-version semantics.
 
 The dataset is never modified — generation lives in
 `workloads/generators`.
+
+## `python -m bench serve`
+
+Agent benchmarks such as BFCL and OSWorld are Python harnesses that talk to
+an OpenAI-compatible server and choose each request from the last answer, so
+their traffic cannot be replayed from a file; it has to be captured while they
+run. `bench serve` serves vLLM's own API server on the engine `bench run`
+builds (same compilation settings, stat logger, KV-capacity, `execution` and
+`kernels` records) and records every call on `AsyncLLM.generate`, the method all
+the server's handlers end in. The prompt is then already token ids, the session id
+has already been read from the `X-Session-ID` header (or the `session_id` request
+field), and the outputs are the engine's own: the harness needs no
+`return_token_ids` flag and sees nothing different.
+
+```bash
+python3 -m bench serve --model /data/DeepSeek-R1 \
+    --served-model-name deepseek-ai/DeepSeek-R1 \
+    --tensor-parallel-size 8 --enable-expert-parallel \
+    --max-num-batched-tokens 16384 --max-num-seqs 512 \
+    --port 8000 --output-dir bench/results/bfcl-multi-turn
+```
+
+Stop it with Ctrl-C or SIGTERM: vLLM drains the engine, then the files are
+written.
+
+### Flags
+
+`bench serve` takes **vLLM's `serve` flags unchanged** (it builds on vLLM's own
+parser): `--model` or a positional model, the parallelism and scheduler flags,
+`--served-model-name`, `--reasoning-parser`, `--host`, `--port` and the rest.
+Its defaults match `bench run` (`--seed 42`, `--dtype bfloat16`). Pass the limits
+explicitly, because vLLM's own server defaults differ from `bench run`'s.
+
+| Bench flag | Default | Notes |
+| --- | --- | --- |
+| `--output-dir` | required | A new directory; an existing capture is never overwritten |
+| `--tick-seconds` | `1.0` | `timeseries.csv` row spacing, as for `run` |
+| `--record-steps` | off | Also write `steps.jsonl`, every engine step. Turns on vLLM's `enable_logging_iteration_details`, which changes the engine configuration, so compare a run with and without it before treating its latencies as a reference |
+| `--bench-log-level` | `INFO` | bench's own log level; vLLM's is `VLLM_LOGGING_LEVEL` |
+
+`--compilation-config` is replaced by the settings `run` uses (`fuse_allreduce_rms`
+and `fuse_gemm_comms` off) with a warning, `--worker-extension-cls` must be left
+unset, and `--disable-log-stats`, `--headless`, `--grpc` and
+`--enable-return-routed-experts` are refused. `--host` defaults to vLLM's (every
+interface); use `--host 127.0.0.1` when the harness runs in the same container.
+
+### Output
+
+```text
+<output-dir>/
+├── engine_start.json   resolved engine settings and KV capacity, before any call
+├── calls.jsonl         one line per call
+├── requests.jsonl      the same calls in bench run's schema, for bench validate
+├── timeseries.csv      per-tick running/waiting/KV/throughput
+├── steps.jsonl         --record-steps only
+└── meta.json           written last; `serve` holds the server settings and call counts
+```
+
+| `calls.jsonl` field | Meaning |
+| --- | --- |
+| `request_id` | The engine request id (vLLM's `cmpl-` / `chatcmpl-` id, plus `X-Request-Id` when sent) |
+| `session_id`, `call_index` | The `X-Session-ID` and the call's position within it, in the order calls reached the engine; both `null` for a call without a session |
+| `input_toks`, `output_toks`, `input_tok_ids`, `output_tok_ids` | The exact prompt and generated ids and their lengths. Prompt lengths agree with `usage.prompt_tokens` |
+| `max_tokens`, `finish_reason` | The output cap the client asked for, and why generation ended (`stop`, `length`) |
+| `status` | `finished`, `aborted` (the client went away) or `error` |
+| `cached_tokens` | vLLM's `num_cached_tokens`: prompt tokens served from the prefix cache at the call's first scheduling |
+| `preemptions` | `RequestStateStats.num_preemptions` |
+| `arrival_time`, `queued_ts`, `scheduled_ts`, `first_token_ts`, `last_token_ts` | The five timestamps `validate` uses: `arrival_time` is the front end's wall clock, the rest the engine's monotonic clock |
+| `submit_wall`, `done_wall` | Wall-clock time `generate` was entered and left, for lining a call up with a harness log |
+
+Each line is written as its call finishes, so a killed run keeps what it had
+and the token ids are not held in memory. `steps.jsonl` has vLLM's
+`SchedulerIterationDetails` per step (iteration index, prefill and decode requests
+and tokens, `elapsed_ms` as vLLM measures it) with the running/waiting/KV state
+at that step. `bench serve` depends on vLLM's `vllm.entrypoints.launchers`
+modules, which are internal to 0.31 and move between releases.
 
 ## `python -m bench validate`
 

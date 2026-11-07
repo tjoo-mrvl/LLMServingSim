@@ -7,6 +7,27 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Added
 
+- `python -m bench serve` captures what a live agent harness does to vLLM. BFCL
+  and OSWorld are Python programs that talk to an OpenAI-compatible server and
+  choose each request from the last answer, so their traffic cannot be replayed
+  from a file. `bench serve` serves vLLM's own API server on the engine `bench run`
+  builds (same compilation settings, stat logger, KV-capacity, `execution` and
+  `kernels` records) and records every call on `AsyncLLM.generate`, the method every
+  handler ends in, so the harness needs no `return_token_ids` flag and sees nothing
+  different. It takes vLLM's `serve` flags unchanged, plus `--output-dir`,
+  `--tick-seconds` and `--record-steps`. `calls.jsonl` has one line per call, written
+  as it finishes: the exact prompt and output token ids (prompt lengths agree with
+  the client's `usage.prompt_tokens`), the session id from `X-Session-ID` and the
+  call's position in it, the five engine timestamps `bench validate` uses, vLLM's
+  `num_cached_tokens`, preemptions, the requested `max_tokens` and the finish reason.
+  `requests.jsonl` repeats the calls in `bench run`'s schema, so `bench validate`
+  reads a capture unchanged. `--record-steps` also writes `steps.jsonl`, vLLM's
+  per-step prefill and decode requests and tokens; it needs
+  `enable_logging_iteration_details`, which changes the engine configuration.
+  Stopping the server with Ctrl-C or SIGTERM writes `meta.json` and the rest.
+  Depends on vLLM 0.31's `vllm.entrypoints.launchers` modules, which are internal.
+  See [Bench CLI → `bench serve`](https://llmservingsim.ai/docs/reference/bench-cli#python--m-bench-serve).
+
 - Six `long_wait*` regression scenarios in `serving/validate.sh` pin the idle clock:
   three sessions whose tool waits (0.3 to 4.1 s, none a multiple of 1 ms) leave
   every instance idle, and two flat requests 0.4 ms apart that arrive long after
