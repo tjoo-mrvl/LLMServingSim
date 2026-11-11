@@ -51,25 +51,37 @@ _ALL_REDUCE_ENV = (
 )
 
 
+# The compiler passes every bench engine keeps off. vLLM 0.33 deleted
+# fuse_gemm_comms together with the sequence-parallel / async-TP passes it
+# enabled, and PassConfig refuses unknown fields, so only the passes the
+# installed vLLM still declares are set (and recorded): a deleted pass cannot run.
+_DISABLED_COMPILER_PASSES = ("fuse_allreduce_rms", "fuse_gemm_comms")
+
+
+def _declared_passes(pass_config_cls) -> list[str]:
+    import dataclasses
+    declared = {field.name for field in dataclasses.fields(pass_config_cls)}
+    return [name for name in _DISABLED_COMPILER_PASSES if name in declared]
+
+
 def _bench_compilation_config():
     """The compilation settings every bench engine boots with.
 
     Retains the benchmark's separate compute/communication decomposition.
-    Backend selection is independent: these two disabled compiler passes do not
+    Backend selection is independent: these disabled compiler passes do not
     enforce NCCL-only or disable model-native fused operations. ``bench run`` and
     ``bench serve`` share this so their engines are configured alike.
     """
     from vllm.config import CompilationConfig, PassConfig
     return CompilationConfig(pass_config=PassConfig(
-        fuse_allreduce_rms=False, fuse_gemm_comms=False,
-    ))
+        **{name: False for name in _declared_passes(PassConfig)}))
 
 
 def _compilation_config_meta(compilation_config) -> dict:
     """The part of the compilation config that meta.json records."""
+    passes = compilation_config.pass_config
     return {"pass_config": {
-        name: getattr(compilation_config.pass_config, name)
-        for name in ("fuse_allreduce_rms", "fuse_gemm_comms")
+        name: getattr(passes, name) for name in _declared_passes(type(passes))
     }}
 
 

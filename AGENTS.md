@@ -487,7 +487,17 @@ be the machine rather than the flag.
 The profiler Docker targets **vLLM v0.31.0 / CUDA 13**
 (`vllm/vllm-openai:v0.31.0`). Changing the environment pin does not certify
 every catalog/backend or remeasure the historical bundles. Every symbol under
-`profiler/core/hooks/` is a vLLM *internal* API and is version-specific. v0.28
+`profiler/core/hooks/` is a vLLM *internal* API and is version-specific.
+`VLLM_VERSION=0.33.0` selects vLLM 0.33.0 for a model only 0.33 implements;
+the profiler and bench keep one code path by checking for the interface, never
+the version string (bench's declared `PassConfig` fields, the attention builder
+signature bound with `inspect.signature`, a NoDPEP prepare/finalize object in
+`NativeExpertRegion`, MoE backend selection inside `set_current_vllm_config`).
+DP>1 native MoE finalize, fused-router live replay, the GDN/KDA warm-up metadata
+check and dummy cache pages for `FLASHINFER_MLA_SPARSE_SM90` (the only backend
+with `get_kv_cache_shape`, read through the removed `storage_block_size`) still
+use 0.31-only interfaces and fail on 0.33; do not adapt them without a model
+that needs them on 0.33. Other catalogs/backends are unchecked on 0.33. v0.28
 restructured MoE substantially: the old `FusedMoE` module is gone, replaced by
 `FusedMoEFactory` returning a `MoERunner` that owns a `router` (`BaseRouter`)
 and a `RoutedExperts`.
@@ -3091,7 +3101,10 @@ reserves it nor establishes permission or exclusive access.
 
 - **vLLM container** (used by GPU acquisition, `python -m bench run`, and
   `python -m workloads.generators`): `vllm/vllm-openai:v0.31.0` (CUDA 13;
-  requires a compatible NVIDIA driver)
+  requires a compatible NVIDIA driver). `VLLM_VERSION=0.33.0` selects
+  `vllm/vllm-openai:v0.33.0` and its Torch's `nvidia-nccl-cu13==2.30.7`; any
+  other version is refused until its NCCL pin is added. `VLLM_CONTAINER_NAME`
+  (default `vllm_docker`) lets both containers exist side by side
   - Launched via `scripts/docker-vllm.sh`. Set `VLLM_GPUS` to a docker
     device spec to keep it off GPUs someone else is using; the inner
     quotes are part of the value (`VLLM_GPUS='"device=2,3"'`), and
@@ -3115,9 +3128,13 @@ reserves it nor establishes permission or exclusive access.
     backport. `VLLM_STEP_SHAPE_LOG` is an optional CPU-entry cadence diagnostic,
     not a GPU step timer. `bench --record-gate-stats` enables the modular-router
     observer and requires eager execution; monolithic MoE paths can bypass it
-  - `scripts/install-vllm.sh` targets Python 3.12 in the repository's `.venv`,
-    uses uv's `--torch-backend cu130`, and applies the same dependency pin and
-    patches. Check installed versions and live model/backend coverage separately
+  - `scripts/install-vllm.sh` targets Python 3.12 in the repository's `.venv`
+    (`VLLM_VENV` overrides it), uses uv's `--torch-backend cu130`, and applies
+    the same `VLLM_VERSION` choice, dependency pin and patches. Check installed
+    versions and live model/backend coverage separately. Without a CUDA toolkit,
+    vLLM's warm-up JIT of FlashInfer's sampling module fails with `Could not find
+    nvcc` (bench on 0.31, the profiler too on 0.33); `VLLM_USE_FLASHINFER_SAMPLER=0`
+    only skips that compile for greedy requests and must be recorded when used
   - Export `HF_TOKEN` in the shell for gated-config auto-download; the launcher
     forwards it without embedding credentials in the script
 - **Simulator container**: `astrasim/tutorial-micro2024` + Python deps
@@ -3216,7 +3233,9 @@ Benchmark communication backend selection defaults to **vLLM's own choice,
 not NCCL-only**. Do not force all-reduce environment values. Separately retain
 the benchmark's `fuse_allreduce_rms=False` and `fuse_gemm_comms=False`, recording
 both under `engine_kwargs.compilation_config`: changing backend selection does
-not authorize enabling these two compiler fusions. Ordinary compute compilation
+not authorize enabling these two compiler fusions. vLLM 0.33 removed
+`fuse_gemm_comms` (and the compiler sequence-parallel pass), so a 0.33 run sets
+and records `fuse_allreduce_rms` alone. Ordinary compute compilation
 and CUDA graphs stay enabled; model-native fused operations are not governed
 universally by these switches. `--disable-custom-all-reduce` is an explicit opt-in, off by default;
 the shell template exposes it as `DISABLE_CUSTOM_ALL_REDUCE=1`. This flag alone

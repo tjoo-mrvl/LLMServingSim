@@ -72,7 +72,8 @@ Communication backend selection defaults to vLLM's own choice, **not NCCL-only**
 The runner preserves caller environment values. Separately, it retains
 `compilation_config.pass_config.fuse_allreduce_rms=False` and
 `fuse_gemm_comms=False`, keeping the benchmark's separate compute/communication
-decomposition. Ordinary compute compilation and CUDA graphs stay enabled.
+decomposition. vLLM 0.33 has no `fuse_gemm_comms`, so a 0.33 run sets and
+records `fuse_allreduce_rms` alone. Ordinary compute compilation and CUDA graphs stay enabled.
 These two compiler switches do not disable model-native fused implementations.
 `--disable-custom-all-reduce` disables only vLLM custom all-reduce; FlashInfer,
 symmetric-memory or model-native fused paths may still run. Do not use that flag
@@ -280,7 +281,7 @@ explicitly, because vLLM's own server defaults differ from `bench run`'s.
 | `--bench-log-level` | `INFO` | bench's own log level; vLLM's is `VLLM_LOGGING_LEVEL` |
 
 `--compilation-config` is replaced by the settings `run` uses (`fuse_allreduce_rms`
-and `fuse_gemm_comms` off) with a warning, `--worker-extension-cls` must be left
+off, and `fuse_gemm_comms` where vLLM still has it) with a warning, `--worker-extension-cls` must be left
 unset, and `--disable-log-stats`, `--headless`, `--grpc` and
 `--enable-return-routed-experts` are refused. `--host` defaults to vLLM's (every
 interface); use `--host 127.0.0.1` when the harness runs in the same container.

@@ -3,6 +3,14 @@
 # Launch vLLM Docker (or podman) for profiler / bench / validate.
 # CONTAINER_ENGINE=podman selects podman; see "Container engine" below.
 #
+# vLLM version: 0.31.0 by default. VLLM_VERSION=0.33.0 selects the 0.33 image,
+# for a model only vLLM 0.33 implements (Beam, model_type beam); everything
+# else keeps 0.31.
+# Give a second container its own name to keep both, e.g. on the H200 box:
+#     CONTAINER_ENGINE=podman VLLM_VERSION=0.33.0 VLLM_CONTAINER_NAME=vllm033 \
+#         ./scripts/docker-vllm.sh
+# VLLM_CONTAINER_NAME defaults to vllm_docker.
+#
 # Mounts the LLMServingSim repo root as /workspace so the profiler,
 # bench, datasets generators, and shared model configs are all visible:
 #
@@ -24,10 +32,11 @@
 # pandas (the profiler's alpha fit and the simulator's tables), matplotlib
 # (bench plots) and datasets (the workload generators).
 #
-# Pin `nvidia-nccl-cu13` to the requirement declared by the image's
-# torch 2.13.0+cu130: nvidia-nccl-cu13==2.29.7. The stock image can contain
-# a different installed version; keep this constraint when installing extras.
-# This package pin does not select the collective backend or force NCCL-only.
+# Pin `nvidia-nccl-cu13` to the requirement declared by the image's torch:
+# 2.29.7 for torch 2.13.0+cu130 (vLLM 0.31.0), 2.30.7 for torch 2.14.0+cu130
+# (vLLM 0.33.0). The stock image can contain a different installed version;
+# keep this constraint when installing extras. This package pin does not
+# select the collective backend or force NCCL-only.
 #
 # scripts/patches/ is applied after the installs -- every .py in the directory,
 # unconditionally. Each is idempotent. The retained correctness fix is:
@@ -89,7 +98,16 @@ case "$ENGINE" in
   *) echo "CONTAINER_ENGINE must be docker or podman (got '$ENGINE')" >&2; exit 2 ;;
 esac
 
-IMAGE="vllm/vllm-openai:v0.31.0"
+# The image and the NCCL pin its torch declares (see the pin note at the top).
+VERSION="${VLLM_VERSION:-0.31.0}"
+case "$VERSION" in
+  0.31.0) NCCL_PIN="2.29.7" ;;
+  0.33.0) NCCL_PIN="2.30.7" ;;
+  *) echo "VLLM_VERSION must be 0.31.0 or 0.33.0 (got '$VERSION'); another version" \
+          "needs its torch's nvidia-nccl-cu13 pin added here" >&2; exit 2 ;;
+esac
+IMAGE="vllm/vllm-openai:v$VERSION"
+CONTAINER_NAME="${VLLM_CONTAINER_NAME:-vllm_docker}"
 ENGINE_ARGS=()
 if [ "$ENGINE" = podman ]; then
   IMAGE="docker.io/$IMAGE"
@@ -130,7 +148,7 @@ else
   GPU_ARGS=(--gpus "${VLLM_GPUS:-all}")
 fi
 
-RUN_CMD=("$ENGINE" run --name vllm_docker
+RUN_CMD=("$ENGINE" run --name "$CONTAINER_NAME"
   "${GPU_ARGS[@]}"
   -it
   -e HF_TOKEN="${HF_TOKEN:-}"
@@ -143,13 +161,13 @@ RUN_CMD=("$ENGINE" run --name vllm_docker
   -w /workspace
   --entrypoint /bin/bash
   "$IMAGE"
-  -c "pip install datasets matplotlib pandas 'nvidia-nccl-cu13==2.29.7' \
+  -c "pip install datasets matplotlib pandas 'nvidia-nccl-cu13==$NCCL_PIN' \
       && for p in scripts/patches/*.py; do python3 \"\$p\"; done \
       && exec bash")
 
 # VLLM_DRY_RUN=1 prints the command instead of running it, to check what a
-# CONTAINER_ENGINE / VLLM_GPUS / VLLM_GPU_ARGS setting turns into. The token's
-# value is never printed.
+# CONTAINER_ENGINE / VLLM_VERSION / VLLM_CONTAINER_NAME / VLLM_GPUS /
+# VLLM_GPU_ARGS setting turns into. The token's value is never printed.
 if [ -n "${VLLM_DRY_RUN:-}" ]; then
   for arg in "${RUN_CMD[@]}"; do
     case "$arg" in HF_TOKEN=?*) arg="HF_TOKEN=<redacted>" ;; esac

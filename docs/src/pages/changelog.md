@@ -169,6 +169,25 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   host's CDI specification and needs a GPU host to check. See
   [Installation → vLLM](https://llmservingsim.ai/docs/getting-started/installation/vllm#using-podman-instead-of-docker).
 
+- vLLM 0.33.0 is available as a second GPU environment, for models that only
+  0.33 implements. With `VLLM_VERSION=0.33.0`, `scripts/docker-vllm.sh` launches
+  `vllm/vllm-openai:v0.33.0` and `scripts/install-vllm.sh` installs
+  `vllm==0.33.0`, each with the `nvidia-nccl-cu13==2.30.7` pin its Torch
+  requires. `VLLM_CONTAINER_NAME` and `VLLM_VENV` keep the two versions apart,
+  any other version is refused, and the default 0.31.0 command is unchanged.
+  The profiler and bench run the same code on both versions and check which
+  vLLM interface is present, not the version number. The bench disables only
+  the compiler passes vLLM still declares (0.33 removed `fuse_gemm_comms`). The
+  attention warm-up check reads the metadata argument whether it is passed by
+  name or by position. Native expert regions select FP8 backends inside vLLM's
+  config context. Checked on an A10G with a reduced DeepSeek-R1: coverage on
+  0.31 is unchanged, an EP2 native MoE slice selects the same Triton experts
+  with matching timings on both versions, and `bench run` completes on 0.33.
+  DP>1 native MoE components, the fused-router live MoE adapter, the gated
+  DeltaNet/KDA warm-up check and FlashInfer's Hopper sparse-MLA cache still need
+  0.31.0, and other catalogs and backends are unchecked on 0.33. See
+  [Installation → vLLM → Choosing the vLLM version](https://llmservingsim.ai/docs/getting-started/installation/vllm#choosing-the-vllm-version).
+
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch
   reserve that grows with the row count must fit, and a point that does not now

@@ -379,7 +379,7 @@ compatible with each member's scheduler limits.
 | `mode` | Effective graph mode: `NONE`, `PIECEWISE`, `FULL`, `FULL_DECODE_ONLY`, or `FULL_AND_PIECEWISE` (default assumption) |
 | `capture_sizes` | Optional positive token counts; deduplicated, sorted and filtered by the token budget and compiler-SP divisibility |
 | `max_capture_size` | Optional positive cap for automatic grid generation. If supplied with `capture_sizes`, it must equal the largest retained size before speculative rounding |
-| `enable_sp` | Compiler sequence parallelism, default `false`. This is **not** the MoE model's sequence-parallel dispatch wrapper |
+| `enable_sp` | Compiler sequence parallelism, default `false`. This is **not** the MoE model's sequence-parallel dispatch wrapper. vLLM 0.33 has no compiler sequence-parallel pass, so a bench observation from 0.33 records `false` |
 
 An explicit `cudagraph` object takes precedence. Otherwise, serving uses a
 matching worker observation imported into the profile bundle's

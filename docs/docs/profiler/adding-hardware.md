@@ -146,7 +146,9 @@ then validate before adopting new defaults.
 ### 1. Confirm the acquisition backend
 
 The profiler targets vLLM `0.31.0` by default
-(`scripts/docker-vllm.sh` pulls `vllm/vllm-openai:v0.31.0`). Its launcher,
+(`scripts/docker-vllm.sh` pulls `vllm/vllm-openai:v0.31.0`; `VLLM_VERSION=0.33.0`
+selects `v0.33.0`, see
+[Choosing the vLLM version](/docs/getting-started/installation/vllm#choosing-the-vllm-version)). Its launcher,
 hardware probes, cache initialization and timing attribution target NVIDIA
 CUDA. A device being supported by vLLM alone does not validate this profiler.
 

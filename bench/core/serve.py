@@ -125,7 +125,8 @@ def _engine_args(args):
     engine_args = AsyncEngineArgs.from_cli_args(args)
     if args.compilation_config != args.compilation_config_default:
         log.warning("bench serve fixes the compilation config bench run uses "
-                    "(fuse_allreduce_rms and fuse_gemm_comms off); the one given is ignored")
+                    "(fuse_allreduce_rms off, and fuse_gemm_comms where vLLM still has it); "
+                    "the one given is ignored")
     compilation_config = _bench_compilation_config()
     engine_args.compilation_config = compilation_config
     engine_args.worker_extension_cls = WORKER_EXTENSION

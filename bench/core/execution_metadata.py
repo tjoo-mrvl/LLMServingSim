@@ -84,7 +84,9 @@ def snapshot_worker(worker, declared_config=None):
                   gpu=device.name, model_dimensions=dimensions,
                   scope=scope,
                   graph=dict(runner='v2', mode=mode, capture_sizes=sizes,
-                             enable_sp=cc.pass_config.enable_sp,
+                             # vLLM 0.33 deleted the sequence-parallel pass and
+                             # its capture-size rounding, so there it is off.
+                             enable_sp=getattr(cc.pass_config, 'enable_sp', False),
                              full_capture_sizes=full, piecewise_capture_sizes=piecewise,
                              implementation=('breakable' if manager.use_breakable_cg else 'compiled')))
     expected_full, expected_piecewise = expected_capture_grids(record['graph'], scope)

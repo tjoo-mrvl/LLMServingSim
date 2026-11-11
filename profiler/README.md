@@ -272,6 +272,11 @@ The launcher uses `vllm/vllm-openai:v0.31.0` (CUDA 13), installs the shared
 and applies the repository's vLLM patches. No manual installation is needed
 inside that container. Existing bundles retain their recorded acquisition
 versions; the environment upgrade does not certify every catalog/backend.
+`VLLM_VERSION=0.33.0` launches vLLM 0.33.0 instead, for a model only 0.33
+implements. DP>1 native MoE components, fused-router live MoE, the gated
+DeltaNet/KDA warm-up check and FlashInfer's Hopper sparse-MLA cache still need
+0.31.0, and other catalogs and backends are unchecked on 0.33; see
+[Choosing the vLLM version](https://llmservingsim.ai/docs/getting-started/installation/vllm#choosing-the-vllm-version).
 
 The container mounts the **LLMServingSim repo root** as `/workspace`
 and starts there. Export `HF_TOKEN` in the host shell before launching if

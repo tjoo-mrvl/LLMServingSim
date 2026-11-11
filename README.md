@@ -47,7 +47,8 @@ Existing users should follow the
 to synchronize submodules and rebuild ASTRA-Sim and Chakra.
 
 Simulation and comparison against recorded benchmarks are **CPU-only**.
-GPU profiling and new benchmarks target **vLLM 0.31.0 / CUDA 13**.
+GPU profiling and new benchmarks target **vLLM 0.31.0 / CUDA 13**; models that
+only vLLM 0.33 implements use **0.33.0** (`VLLM_VERSION=0.33.0`).
 
 CLI references: [simulator](https://llmservingsim.ai/docs/reference/cli-flags),
 [profiler](https://llmservingsim.ai/docs/profiler/running#calling-python--m-profiler-directly),

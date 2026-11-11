@@ -33,18 +33,26 @@ class NativeExpertRegion:
                 or tuple(w13.shape) != (local_e, config.w13_num_shards * inter, config.hidden_dim)
                 or tuple(w2.shape) != (local_e, config.hidden_dim, inter)):
             raise ValueError("Weights do not match the resolved local expert shape")
-        backend, cls, selection = fmt.select_backend(config, weights)
-        if cls is None or not issubclass(cls, mk.FusedMoEExpertsModular):
-            raise NotImplementedError(f"Native backend {backend} needs a monolithic adapter")
-        if cls.activation_format() != mk.FusedMoEActivationFormat.Standard:
-            raise NotImplementedError(f"Native backend {backend} needs dispatched token metadata")
-        self.config = config
-        self.mapping = None if mapping is None else mapping.to(w13.device)
-        self.w13, self.w2, kernel_scales = fmt.convert(backend, config, weights, selection)
-        self.experts = cls(moe_config=config,
-                           quant_config=fmt.quant_config(backend, kernel_scales, selection))
+        from vllm.model_executor.layers.fused_moe.prepare_finalize.no_dp_ep import (
+            MoEPrepareAndFinalizeNoDPEPModular)
+
+        with fmt.oracle_context():
+            backend, cls, selection = fmt.select_backend(config, weights)
+            if cls is None or not issubclass(cls, mk.FusedMoEExpertsModular):
+                raise NotImplementedError(f"Native backend {backend} needs a monolithic adapter")
+            if cls.activation_format() != mk.FusedMoEActivationFormat.Standard:
+                raise NotImplementedError(f"Native backend {backend} needs dispatched token metadata")
+            self.config = config
+            self.mapping = None if mapping is None else mapping.to(w13.device)
+            self.w13, self.w2, kernel_scales = fmt.convert(backend, config, weights, selection)
+            self.experts = cls(moe_config=config,
+                               quant_config=fmt.quant_config(backend, kernel_scales, selection))
         self.prepare = fmt.prepare()
-        self.impl = mk.FusedMoEKernelModularImpl(None, self.experts)
+        # Only _fused_experts is called (bind), so prepare and finalize never
+        # run through this object. vLLM 0.33's buffer allocation still asks it
+        # for an output alias; NoDPEP returns none, so the experts allocate
+        # their output as before. 0.31 never touches it.
+        self.impl = mk.FusedMoEKernelModularImpl(MoEPrepareAndFinalizeNoDPEPModular(), self.experts)
         self.contract = dict(
             schema="native-modular-expert-region", vllm_version=str(vllm.__version__),
             backend=backend.value, expert_class=f"{cls.__module__}.{cls.__name__}",

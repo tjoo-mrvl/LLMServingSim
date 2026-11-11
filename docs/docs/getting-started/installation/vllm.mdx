@@ -110,7 +110,7 @@ podman. The Docker command line is unchanged.
 | `--gpus all` | A CDI device, `--device nvidia.com/gpu=all`. The host's administrator creates the CDI specification once with `nvidia-ctk cdi generate`. |
 | A missing bind-mount source is created | A missing source is an error, so the Hugging Face and vLLM cache directories are created first. |
 | Bind mounts readable as is | On an SELinux host a mount is unreadable until its label is relaxed, so the script passes `--security-opt label=disable`. |
-| `vllm/vllm-openai:v0.31.0` | The fully qualified `docker.io/vllm/vllm-openai:v0.31.0`, so podman does not resolve a short name through the host's registry list. |
+| `vllm/vllm-openai:v0.31.0` | The fully qualified `docker.io/vllm/vllm-openai:v0.31.0` (or `v0.33.0`), so podman does not resolve a short name through the host's registry list. |
 
 With podman, `VLLM_GPUS` is `all` or a comma-separated list of GPU indices
 (`VLLM_GPUS=2,3`); the Docker spelling `'"device=2,3"'` is accepted too. If the
@@ -127,6 +127,9 @@ redacted, instead of running it. GPU access itself can only be checked on a
 host that has the GPUs and the CDI specification: run `nvidia-smi` inside the
 container first.
 
+To launch vLLM 0.33.0 instead, see
+[Choosing the vLLM version](#choosing-the-vllm-version) below.
+
 ### 3. Verify the install
 
 Inside the container:
@@ -136,7 +139,8 @@ python -c "import vllm; print(vllm.__version__)"
 nvidia-smi
 ```
 
-You should see vLLM `0.31.0` and your GPU listed.
+You should see vLLM `0.31.0` (or `0.33.0` with `VLLM_VERSION=0.33.0`) and your
+GPU listed.
 
 ### Optional diagnostics
 
@@ -174,12 +178,16 @@ From the repo root:
 
 This:
 
-- Creates the repository's `.venv` with Python 3.12, supported by vLLM 0.31.0
+- Creates the repository's `.venv` with Python 3.12, which vLLM 0.31.0 and
+  0.33.0 both support
 - Installs `vllm==0.31.0` and requests CUDA 13 PyTorch packages with
   `--torch-backend cu130`; use a uv version that supports this option
 - Resolves `datasets`, `matplotlib`, `pandas` and Torch's
   `nvidia-nccl-cu13==2.29.7` pin in the same installation transaction
 - Applies the same namespace fix and inert-by-default observers as Docker
+
+To install vLLM 0.33.0 instead, see
+[Choosing the vLLM version](#choosing-the-vllm-version) below.
 
 Activate the venv before running profiler / bench:
 
@@ -194,7 +202,7 @@ python -c "import vllm; print(vllm.__version__)"
 nvidia-smi
 ```
 
-You should see vLLM `0.31.0` and your GPU.
+You should see vLLM `0.31.0` (or `0.33.0`) and your GPU.
 
 **Bare-metal caveats**
 
@@ -210,8 +218,53 @@ environment; bare-metal dependency resolution may differ from the image.
 Outside Docker you're responsible for `HF_TOKEN`,
 `~/.cache/huggingface`, and shm size yourself.
 
+The venv brings the CUDA runtime libraries but not the CUDA compiler. vLLM
+compiles FlashInfer's sampling module when the engine starts, so a host without
+`nvcc` stops with `Could not find nvcc`; see
+[Troubleshooting](/docs/getting-started/troubleshooting#could-not-find-nvcc-when-the-engine-starts).
+
   </TabItem>
 </Tabs>
+
+## Choosing the vLLM version
+
+Both methods install vLLM 0.31.0 by default. `VLLM_VERSION=0.33.0` selects
+vLLM 0.33.0 instead, for a model that only vLLM 0.33 implements; every other
+model keeps 0.31.0. Each script pins `nvidia-nccl-cu13` to the version the
+release's Torch requires: 2.29.7 for Torch 2.13.0+cu130 (vLLM 0.31.0) and
+2.30.7 for Torch 2.14.0+cu130 (vLLM 0.33.0). The scripts refuse any other
+version, because its pin has to be added to them by hand.
+
+To keep both versions installed, give the second one its own name.
+`VLLM_CONTAINER_NAME` names the container (default `vllm_docker`) and
+`VLLM_VENV` names the venv (default `.venv`):
+
+```bash
+# Container (prefix CONTAINER_ENGINE=podman for podman)
+VLLM_VERSION=0.33.0 VLLM_CONTAINER_NAME=vllm033 ./scripts/docker-vllm.sh
+docker start -ai vllm033    # re-attach later
+
+# Bare metal
+VLLM_VERSION=0.33.0 VLLM_VENV=.venv-vllm033 ./scripts/install-vllm.sh
+source .venv-vllm033/bin/activate
+```
+
+The profiler and bench use the same code on both versions. They check which
+vLLM interface is present, not the version number. Four paths still use
+interfaces that 0.33 changed or removed, so they fail on 0.33. Use 0.31.0 for
+the models that need them:
+
+- Native MoE components at DP > 1. Their finalize step uses vLLM's combine
+  interface, which 0.33 changed.
+- The live MoE adapter for fused routers. It observes routes through vLLM's
+  routing-replay hook, which 0.33 replaced.
+- The warm-up check for linear-attention layers (gated DeltaNet and KDA:
+  Qwen3.5/3.8 and Kimi-K3). It refuses metadata fields that are new in 0.33.
+- Dummy cache initialization for FlashInfer's Hopper sparse-MLA backend
+  (`FLASHINFER_MLA_SPARSE_SM90`). It reads a cache-spec field that 0.33
+  removed.
+
+Other catalogs and attention backends have not been checked on 0.33.
 
 ## What's next
 

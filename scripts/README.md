@@ -8,9 +8,9 @@ live with their module.
 
 | File | Purpose |
 | --- | --- |
-| `docker-vllm.sh`  | Launch the vLLM CUDA 13 container (profiler + bench + workloads.generators). Mounts the repo as `/workspace`, pins vLLM 0.31.0, installs `datasets`, `matplotlib`, `pandas` and Torch's pinned NCCL dependency, and applies `scripts/patches/`. |
+| `docker-vllm.sh`  | Launch the vLLM CUDA 13 container (profiler + bench + workloads.generators). Mounts the repo as `/workspace`, pins vLLM 0.31.0 (or 0.33.0 with `VLLM_VERSION=0.33.0`), installs `datasets`, `matplotlib`, `pandas` and Torch's pinned NCCL dependency, and applies `scripts/patches/`. |
 | `docker-sim.sh`   | Launch the simulator Docker container (ASTRA-Sim + sim Python deps). |
-| `install-vllm.sh` | Bare-metal vLLM 0.31.0 install into the repository's Python 3.12 `.venv`. Uses uv's `cu130` PyTorch backend, installs the same extras and NCCL pin, then applies the same source patches as Docker. |
+| `install-vllm.sh` | Bare-metal vLLM 0.31.0 install (or 0.33.0 with `VLLM_VERSION=0.33.0`) into the repository's Python 3.12 `.venv` (`VLLM_VENV` names another). Uses uv's `cu130` PyTorch backend, installs the same extras and NCCL pin, then applies the same source patches as Docker. |
 | `compile.sh`      | Build ASTRA-Sim's analytical backend and install the Chakra trace converter. Rerun it after any change under `astra-sim/`, including `llm_converter.py`, which is installed into site-packages rather than imported from the tree. |
 | `monitor_run.py` | Run one command with process-tree RSS, host-memory, swap-growth and timeout guards; write CSV telemetry and a JSON completion summary. Optional GPU telemetry targets one explicit physical UUID. |
 
@@ -85,6 +85,12 @@ exclusive GPU availability, and run the acquisition under explicit memory limits
   GPUs another way, and `VLLM_DRY_RUN=1` prints the command (token redacted)
   instead of running it. The Docker command line is unchanged. See
   [Installation → vLLM](https://llmservingsim.ai/docs/getting-started/installation/vllm#using-podman-instead-of-docker).
+- `VLLM_VERSION=0.33.0` selects vLLM 0.33.0 (image or venv) with its Torch's
+  NCCL pin, for a model only 0.33 implements; any other version is refused until
+  its pin is added. `VLLM_CONTAINER_NAME` (default `vllm_docker`) and
+  `VLLM_VENV` (default `.venv`) keep the two versions apart. Four profiler paths
+  still need 0.31.0; see
+  [Choosing the vLLM version](https://llmservingsim.ai/docs/getting-started/installation/vllm#choosing-the-vllm-version).
 - `bench validate` is CPU-only and works in the simulator environment.
   Only recording new vLLM runs requires the GPU environment.
 - `docker-sim.sh` includes SciPy for new three-axis native MoE interpolation.

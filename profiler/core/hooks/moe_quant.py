@@ -78,6 +78,18 @@ class UnquantizedExperts:
 
     def __init__(self, vllm_config, quant_method=None):
         self.method = quant_method
+        self.vllm_config = vllm_config
+
+    def oracle_context(self):
+        """vLLM's current-config context, for its oracle steps below.
+
+        vLLM runs these steps while it builds a model, inside its current
+        config, and vLLM 0.33's FP8 backend selection reads that config (it
+        asserts outside one). The profiler calls them later, from a worker RPC,
+        so it restores the same context; on 0.31 nothing reads it.
+        """
+        from vllm.config import set_current_vllm_config
+        return set_current_vllm_config(self.vllm_config)
 
     @staticmethod
     def matches(quant_method):

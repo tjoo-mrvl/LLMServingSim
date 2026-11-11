@@ -395,6 +395,32 @@ MiniMax-M3 needs both a lower `MAX_MODEL_LEN` and a smaller
 To skip whole categories instead, see
 [Profiler → Running](/docs/profiler/running).
 
+## `Could not find nvcc` when the engine starts
+
+**Symptom:** on a bare-metal install, vLLM stops while the engine starts:
+
+```text
+RuntimeError: Could not find nvcc and default cuda_home='/usr/local/cuda' doesn't exist
+```
+
+**Cause:** vLLM's start-up warm-up compiles FlashInfer's sampling module on the
+spot, which needs the CUDA compiler, `nvcc`. The venv from
+`scripts/install-vllm.sh` has the CUDA runtime libraries but no compiler. On
+vLLM 0.31.0 the warm-up runs in engines started with CUDA graphs, such as
+`bench run`, but not in the profiler's eager engines. On vLLM 0.33.0 the
+profiler's engines run it too. vLLM does not fall back by itself, because it
+decides whether to use FlashInfer's sampler from the GPU architecture, not from
+whether `nvcc` exists.
+
+**Fix:** install a CUDA 13 toolkit so that `nvcc` is on `PATH`. If you cannot,
+set `VLLM_USE_FLASHINFER_SAMPLER=0`. Both vLLM versions skip FlashInfer's
+sampler for greedy requests, and the profiler's shots and `bench run`'s replays
+are greedy, so for those runs the variable only removes the start-up compile.
+A request that samples with top-k or top-p, which a `bench serve` client can
+send, would use vLLM's other top-k/top-p sampler instead of FlashInfer's. Do
+not set the variable for such runs, and record it in the run's notes when you
+do set it.
+
 ## Still stuck?
 
 - **GitHub Issues:** [casys-kaist/LLMServingSim/issues](https://github.com/casys-kaist/LLMServingSim/issues)

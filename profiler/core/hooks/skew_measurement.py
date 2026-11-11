@@ -63,6 +63,8 @@ def _verified_builder_outputs(runner, requests, state_layers):
     and decode. Retain exact output-object identities, not a backend-name
     exemption. Wrappers exist only during the untimed warmup.
     """
+    import inspect
+
     outputs, patched = {}, []
     try:
         for groups in getattr(runner, "attn_groups", ()):
@@ -75,10 +77,15 @@ def _verified_builder_outputs(runner, requests, state_layers):
                     original = builder.build
                     had_local = "build" in vars(builder)
                     local = vars(builder).get("build")
+                    signature = inspect.signature(original)
 
-                    def build(*args, _original=original, **kwargs):
-                        # GPUModelRunner passes common metadata by keyword.
-                        common = kwargs.get("common_attn_metadata")
+                    def build(*args, _original=original, _signature=signature, **kwargs):
+                        # vLLM 0.31's runners pass the common metadata by
+                        # keyword, 0.33's AttentionGroup.build_metadata by
+                        # position; binding the builder's own signature reads
+                        # it either way.
+                        common = _signature.bind(*args, **kwargs).arguments.get(
+                            "common_attn_metadata")
                         if common is None:
                             raise ValueError("Missing common attention metadata at build")
                         _verify_request_geometry(common, requests)

@@ -46,7 +46,8 @@ bench/                         Python package: python -m bench
 
 `bench run` needs the vLLM GPU environment. `bench validate` only reads recorded
 files and runs on CPU in the simulator environment; it does not boot vLLM.
-The shared launcher targets vLLM 0.31.0 / CUDA 13. Committed reference runs
+The shared launcher targets vLLM 0.31.0 / CUDA 13, or 0.33.0 with
+`VLLM_VERSION=0.33.0` for a model only 0.33 implements. Committed reference runs
 retain the versions in their metadata; changing the launcher does not refresh them.
 The committed examples validate their stored profile bundles, not automatically
 a new acquisition made with the latest profiler. Check both profile acquisition
@@ -89,7 +90,8 @@ Communication backend selection follows vLLM's defaults and the caller's
 environment. The runner does not force NCCL or overwrite all-reduce environment
 variables. It retains `fuse_allreduce_rms=False` and `fuse_gemm_comms=False` to
 keep the benchmark's separate compute/communication decomposition; ordinary
-compute compilation and CUDA graphs remain enabled. These compiler settings
+compute compilation and CUDA graphs remain enabled. vLLM 0.33 has no
+`fuse_gemm_comms`, so there only `fuse_allreduce_rms` is set and recorded. These compiler settings
 do not disable model-native fused implementations. `--disable-custom-all-reduce` is an
 explicit opt-in (off by default); it disables that implementation only, not
 other optimized or fused communication paths. The choice is recorded in
