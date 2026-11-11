@@ -1117,6 +1117,13 @@ pool, reserving null block 0. Group IDs must not overlap even when typed views
 have different logical shapes. Check the sum of all groups' physical page
 requirements against capacity. Initialize only assigned spans, respecting
 backend block axes and kernel subdivisions; preserve null and unassigned pages.
+A group vLLM manages with `SlidingWindowManager` (resolved through
+`KVCacheSpecRegistry` with the group's role, as vLLM resolves it) holds only the
+window: each request's blocks wholly below
+`history - (sliding_window - 1 + extra_retained_tokens)` are null, as
+`remove_skipped_blocks` leaves them, and take no page. Pool sizing counts the same
+pages. The kernel reads only the window, so this changes which shots fit, not what
+a shot times (an A10G Beam sweep matched page-for-history allocation at ratio 1.000).
 Recurrent caches retain zero-start state. Unsupported state modes and packed
 layouts fail explicitly. Record allocation semantics in ordinary and skew
 method metadata; incompatible rows require remeasurement, not relabelling.

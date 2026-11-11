@@ -26,14 +26,21 @@ def allocate_counts(counts_by_group, num_blocks):
     return [tuple(groups) for groups in result]
 
 
-def group_page_counts(requests, runner):
-    """Pages each request takes in each cache group: ``[group][request]``.
+def _group_pages(requests, runner):
+    """``[group][request] = (skipped, pages)``: leading null blocks, then physical pages.
 
     The one place that turns request lengths into physical pages, from the installed generic cache specs (no
     model-family or version branch). ``allocate_shot_blocks`` allocates from it and ``pool_pages_required``
     sizes the pool with it, so a pool sized for a shot is a pool that shot can be allocated from.
+
+    A group vLLM manages with ``SlidingWindowManager`` holds only the window: before a step it frees every
+    block wholly below ``get_num_skipped_tokens(history)`` and points its block-table entry at the null
+    block (``remove_skipped_blocks`` from ``allocate_slots``), so those leading blocks take no page. Every
+    other group takes a page per block of history plus new tokens.
     """
+    from vllm.v1.core.single_type_kv_cache_manager import SlidingWindowManager
     from vllm.v1.kv_cache_interface import MambaSpec, UniformTypeKVCacheSpecs
+    from vllm.v1.kv_cache_spec_registry import KVCacheSpecRegistry
     cache = runner.kv_cache_config
     counts = []
     for group in cache.kv_cache_groups:
@@ -51,6 +58,7 @@ def group_page_counts(requests, runner):
                 if size < 1:
                     raise ValueError('Invalid group cache block size')
                 count = (new_tokens + history + size - 1) // size
+                skipped = 0
                 if isinstance(spec, MambaSpec):
                     mode = runner.vllm_config.cache_config.mamba_cache_mode
                     extra = int(spec.num_speculative_blocks)
@@ -64,10 +72,22 @@ def group_page_counts(requests, runner):
                         # align needs sparse/null historical entries and checkpoint
                         # placement. Prefix-disabled profiler boots use none.
                         raise ValueError(f'Unsupported synthetic Mamba state cache mode: {mode}')
-                needs.append(count)
-            per_request.append(max(needs))
+                elif KVCacheSpecRegistry.get_manager_class(spec, group.role) is SlidingWindowManager:
+                    # SlidingWindowManager.get_num_skipped_tokens, whole blocks only.
+                    retained = int(spec.sliding_window) - 1 + int(spec.extra_retained_tokens)
+                    skipped = max(0, history - retained) // size
+                needs.append((skipped, count - skipped))
+            # One block table per group: its layers must agree on what is null.
+            if len({skipped for skipped, _ in needs}) != 1:
+                raise ValueError('A cache group mixes sliding windows')
+            per_request.append((needs[0][0], max(pages for _, pages in needs)))
         counts.append(per_request)
     return counts
+
+
+def group_page_counts(requests, runner):
+    """Physical pages each request takes in each cache group: ``[group][request]``."""
+    return [[pages for _, pages in row] for row in _group_pages(requests, runner)]
 
 
 def pool_pages_required(requests, runner):
@@ -76,14 +96,42 @@ def pool_pages_required(requests, runner):
 
 
 def allocate_shot_blocks(shot, runner):
-    return allocate_counts(group_page_counts(shot.requests, runner), int(runner.kv_cache_config.num_blocks))
+    """Request-major block IDs: each group's leading null blocks (0), then its own pages."""
+    layout = _group_pages(shot.requests, runner)
+    allocations = allocate_counts([[pages for _, pages in row] for row in layout],
+                                  int(runner.kv_cache_config.num_blocks))
+    return [tuple([0] * layout[group][request][0] + list(pages)
+                  for group, pages in enumerate(groups))
+            for request, groups in enumerate(allocations)]
+
+
+def _sliding_window_group(group):
+    """Whether vLLM manages this group with ``SlidingWindowManager`` (see ``_group_pages``)."""
+    from vllm.v1.core.single_type_kv_cache_manager import SlidingWindowManager
+    from vllm.v1.kv_cache_interface import UniformTypeKVCacheSpecs
+    from vllm.v1.kv_cache_spec_registry import KVCacheSpecRegistry
+    spec = group.kv_cache_spec
+    specs = (list(spec.kv_cache_specs.values())
+             if isinstance(spec, UniformTypeKVCacheSpecs) else [spec])
+    return all(KVCacheSpecRegistry.get_manager_class(value, group.role) is SlidingWindowManager
+               for value in specs)
 
 
 def assigned_group_spans(requests, groups, num_blocks):
-    """Validate disjoint group spans, IDs in range, and the actual total budget."""
+    """Validate disjoint group spans, IDs in range, and the actual total budget.
+
+    A sliding-window group's requests may start with null blocks (0), the
+    blocks below the window that ``allocate_shot_blocks`` gives no page; they
+    are not part of the span, and no other group may have them.
+    """
     spans, seen = [], set()
-    for index, _group in enumerate(groups):
-        pages = [p for request in requests for p in request.block_ids[index]]
+    for index, group in enumerate(groups):
+        sliding = _sliding_window_group(group)
+        pages = []
+        for request in requests:
+            ids = list(request.block_ids[index])
+            nulls = next((at for at, page in enumerate(ids) if page != 0), len(ids)) if sliding else 0
+            pages.extend(ids[nulls:])
         if any(type(page) is not int for page in pages):
             raise ValueError('Physical cache IDs must be integers')
         if (not pages or pages[0] < 1 or pages[-1] >= num_blocks

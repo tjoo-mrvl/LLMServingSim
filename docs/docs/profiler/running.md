@@ -431,7 +431,8 @@ boot and do not change. Only the engine that fires the shots is rebooted, once, 
 
 - the blocks the worker's own page accounting needs for `max_num_seqs` requests of
   length `L`, across every cache group (a hybrid model's recurrent state pages count,
-  which its token capacity does not show),
+  which its token capacity does not show, and a sliding-window group counts only
+  the window it holds),
 - the blocks one maximum-length request needs, because vLLM refuses a smaller pool, and
 - enough group-aware tokens for the bound.
 

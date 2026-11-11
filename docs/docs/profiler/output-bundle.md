@@ -184,7 +184,10 @@ timing and is repeated per context. See [preparation and limitations](./running#
 
 Synthetic requests allocate disjoint physical page spans across all KV groups
 from one shared pool, reserving null block 0. Capacity checks include every
-group's allocation, not just the largest group. Initialization touches only
+group's allocation, not just the largest group. A sliding-window group holds only
+its window, as vLLM's `SlidingWindowManager` does: blocks wholly below the window
+point at the null block and take no page. The kernel never reads them, so this
+changes which shots fit in the pool, not what a shot measures. Initialization touches only
 assigned spans and respects the backend's block axis and kernel subdivisions.
 Typed logical cache views are checked against the engine's shape contract;
 the packed formats below have explicit byte-layout checks. Unsupported packed

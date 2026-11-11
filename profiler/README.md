@@ -741,6 +741,8 @@ for the supported metadata paths and remeasurement requirements.
 
 Synthetic KV preparation reserves disjoint pages from vLLM's shared physical
 pool, preserves the null block and initializes only assigned pages outside timing.
+A sliding-window group gets pages for its window only; the blocks below it point at
+the null block, as in vLLM's `SlidingWindowManager`.
 
 History-bearing shots initialize assigned attention pages with vLLM's
 `initialize_single_dummy_weight`, using its deterministic uniform defaults.

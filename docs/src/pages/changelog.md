@@ -258,6 +258,19 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   measured before the change with nothing to re-measure. See
   [Adding a model architecture → Layer-typed entries](https://llmservingsim.ai/docs/profiler/adding-model-architecture#layer-typed-entries).
 
+- The profiler's synthetic KV pages follow vLLM for sliding-window layers. vLLM's
+  `SlidingWindowManager` keeps only the window: a request's blocks wholly below
+  `history - (sliding_window - 1)` point at the null block and hold no memory. The
+  profiler gave such a group a page for every block of history, as for full
+  attention, so on Beam's first 6 layers (5 sliding, 1 full) a long-history shot
+  needed up to 6× the pages vLLM uses. It now leaves those blocks null too, and
+  sizes the attention engine's KV pool pin with the same count. The kernel reads
+  only the window, so this changes which shots fit, not what a shot measures.
+  Checked on an A10G with a reduced Beam under vLLM 0.33: the pinned pool fell
+  from 7,681 to 3,732 blocks and every timing matched the earlier sweep (median
+  ratio 1.000 for both kernels, 5th–95th percentile 0.994–1.007). See
+  [Output bundle](https://llmservingsim.ai/docs/profiler/output-bundle).
+
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch
   reserve that grows with the row count must fit, and a point that does not now
