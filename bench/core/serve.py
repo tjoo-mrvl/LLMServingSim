@@ -4,7 +4,7 @@ Agent benchmarks (BFCL, OSWorld) are Python harnesses that talk to an
 OpenAI-compatible server and decide their next request from the last answer, so
 their traffic cannot be replayed from a file; it has to be captured while they
 run. ``bench serve`` is that capture: the same engine ``bench run`` builds (same
-compilation settings, stat logger, KV-capacity, execution and kernel records),
+compilation settings, stat logger, KV-capacity, execution, kernel and memory records),
 served through vLLM's own API server code, with a :class:`CallRecorder` on the
 one method every handler ends in.
 
@@ -37,7 +37,7 @@ from pathlib import Path
 from bench.core import logger as log
 from bench.core import recorder
 from bench.core.call_recorder import CALLS_FILE, REQUESTS_FILE, CallRecorder
-from bench.core.execution_metadata import capture_execution, capture_kernels
+from bench.core.execution_metadata import capture_execution, capture_kernels, capture_memory
 from bench.core.kv_cache_metadata import ReadyResponseCapture
 from bench.core.runner import (
     _bench_compilation_config,
@@ -189,10 +189,13 @@ async def _serve(args, output_dir: Path) -> None:
         await engine.reset_mm_cache()
         execution = await capture_execution(engine)
         kernels = await capture_kernels(engine)
+        memory = await capture_memory(engine)
         if execution.get("status") != "observed":
             log.warning("Serving graph observation unavailable: %s", execution.get("reason"))
         if kernels.get("status") != "observed":
             log.warning("Kernel backends unavailable: %s", kernels.get("reason"))
+        if memory.get("status") != "observed":
+            log.warning("Worker memory terms unavailable: %s", memory.get("reason"))
 
         # Snapshot before serving: the engine is shut down by the time the last
         # file is written, and capacity is a boot-time fact.
@@ -208,7 +211,7 @@ async def _serve(args, output_dir: Path) -> None:
             dataset_path=None, dataset_hash=None, num_requests=0,
             engine_kwargs=engine_kwargs_for_meta, kv_cache=kv_cache,
             resolved_config=resolved_config, execution=execution, kernels=kernels,
-            serve=serve_facts)
+            memory=memory, serve=serve_facts)
 
         call_recorder = CallRecorder(output_dir)
         call_recorder.install(AsyncLLM)
@@ -233,7 +236,7 @@ async def _serve(args, output_dir: Path) -> None:
         num_requests=call_recorder.num_calls, started_at=started_at,
         finished_at=finished_at, tick_seconds=args.tick_seconds, kv_cache=kv_cache,
         hardware=_hardware_facts(), resolved_config=resolved_config,
-        execution=execution, kernels=kernels,
+        execution=execution, kernels=kernels, memory=memory,
         serve={**serve_facts, "calls": call_recorder.num_calls,
                "calls_not_finished": call_recorder.num_aborted})
     header, rows = BenchStatLogger.downsample_to_csv_rows(args.tick_seconds)

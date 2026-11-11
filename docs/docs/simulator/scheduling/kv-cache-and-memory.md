@@ -381,6 +381,17 @@ Llama and Qwen3-32B retain the recorded utilization without claiming a complete
 per-engine capacity match. The [validation page](/docs/validation) reports
 the canonical results and each example's memory settings.
 
+A new single-engine run (DP 1) records its capacity as `unknown`, but its raw
+`kv_cache.num_gpu_blocks` sums exactly one engine, so it is that engine's block
+count: match it the same way as the RTX 4090 reference. The run's `memory`
+record lists vLLM's own terms for each GPU. vLLM's KV budget is
+`requested_memory - total_consumed - peak_activation_memory`. With `mem_size`
+equal to the device's total memory, and weights and blocks sized as vLLM sizes
+them, the matched `mem_util` sits below vLLM's utilization by what vLLM charges
+besides the weights and the KV cache: memory outside PyTorch, buffers that stay
+allocated, the activation peak and the CUDA graph estimate. See
+[Memory metadata](/docs/reference/bench-cli#memory-metadata).
+
 Inspect preemption and request scheduling when assessing memory pressure.
 The simulator heartbeat includes cached-but-free blocks, while vLLM's
 `kv_cache_pct` counts pinned blocks; their percentages alone do not establish

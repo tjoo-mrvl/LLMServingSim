@@ -449,6 +449,21 @@ Historical single-engine references retain `kv_cache.num_gpu_blocks`.
 On the bundled RTX 4090 example — 24 GB, pinned at its ceiling — the value is
 `0.833919`, matching its recorded 2,588 blocks. The Qwen3-30B example matches
 its complete per-engine observations separately for each DP rank.
+A new single-engine run (DP 1) records its capacity as `unknown`. Its raw
+`kv_cache.num_gpu_blocks` is that one engine's block count, so match it as in
+the RTX 4090 example; see the
+[capacity metadata contract](bench-cli.md#kv-capacity-metadata).
+
+New runs also record vLLM's accounting for each GPU under `memory`, which shows
+what the matched value absorbs. vLLM's KV budget is
+`requested_memory - total_consumed - peak_activation_memory`, where
+`requested_memory` is the device's total memory times
+`gpu_memory_utilization`. Of `total_consumed + peak_activation_memory`, the
+simulator's `mem_size * mem_util - weight` subtracts only the weights. The
+matched `mem_util` absorbs the rest: memory outside PyTorch, buffers that stay
+allocated, the activation peak and the CUDA graph estimate. It also absorbs
+any difference between the simulator's weight or block size and vLLM's. See
+[Memory metadata](bench-cli.md#memory-metadata).
 See [Validation](../validation) and
 [KV cache and memory](../simulator/scheduling/kv-cache-and-memory).
 :::

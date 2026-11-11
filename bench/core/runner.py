@@ -40,7 +40,7 @@ from bench.core import logger as log
 from bench.core import recorder
 from bench.core.call_recorder import CallRecorder
 from bench.core.kv_cache_metadata import ReadyResponseCapture
-from bench.core.execution_metadata import capture_execution, capture_kernels
+from bench.core.execution_metadata import capture_execution, capture_kernels, capture_memory
 
 
 # Observe caller overrides without changing vLLM's communication selection.
@@ -418,6 +418,7 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
     try:
         execution = await capture_execution(engine)
         kernels = await capture_kernels(engine)
+        memory = await capture_memory(engine)
     except BaseException:
         engine.shutdown()
         raise
@@ -425,6 +426,8 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
         log.warning('Serving graph observation unavailable: %s', execution.get('reason'))
     if kernels.get('status') != 'observed':
         log.warning('Kernel backends unavailable: %s', kernels.get('reason'))
+    if memory.get('status') != 'observed':
+        log.warning('Worker memory terms unavailable: %s', memory.get('reason'))
 
     if args.resolve_only:
         # Snapshot before shutdown, with the startup callback already restored.
@@ -449,6 +452,7 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
             resolved_config=resolved_config,
             execution=execution,
             kernels=kernels,
+            memory=memory,
             resolve_only=True,
         )
         log.success("resolved config only -> %s  (num_gpu_blocks=%s)",
@@ -470,7 +474,7 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
             num_requests=num_calls,
             engine_kwargs=engine_kwargs_for_meta, kv_cache=kv_cache,
             resolved_config=resolved_config, execution=execution, kernels=kernels,
-            **observation_meta)
+            memory=memory, **observation_meta)
         if gate_log is not None:
             gate_stats_mod.mark_phase(gate_log, "workload_start")
         with log.stage(f"Submitting {num_calls} requests"):
@@ -525,6 +529,7 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
         resolved_config=resolved_config,
         execution=execution,
         kernels=kernels,
+        memory=memory,
         **observation_meta,
         **capture_meta,
     )

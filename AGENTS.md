@@ -1982,6 +1982,12 @@ to that event, not by 1 ms, and the grid above no longer holds.
   example matches 2,588 blocks with `mem_util: 0.833919`. The refreshed Qwen3-30B
   example matches 38,256 blocks per DP rank; Llama and Qwen3-32B retain the
   recorded utilization without claiming a complete per-engine capacity match.
+  A new single-engine run (DP 1) records `capacity` as unknown: upstream's check
+  refuses the local DP rank vLLM sets whenever DP is 1. Its raw count sums that
+  one engine, so match it as the RTX 4090 example does; keep the check as
+  upstream has it. The run's `memory` record (vLLM's per-worker
+  `determine_available_memory` terms) explains the matched value and is not an
+  input.
   Inspect preemption and request scheduling before attributing latency error
   to capacity; heartbeat occupancy percentages have different cache accounting
   from vLLM and do not establish equivalent pools.
@@ -3262,7 +3268,7 @@ backend selection, routing or scheduling for a real checkpoint.
 flags (`vllm.entrypoints.launchers.cli_args.make_arg_parser`, internal to 0.31) plus
 `--output-dir`, `--tick-seconds` and `--record-steps`, builds the engine `bench run`
 builds (`_bench_compilation_config`, the same worker extension, stat logger,
-`ReadyResponseCapture`, `execution` and `kernels` records, defaults `--seed 42` and
+`ReadyResponseCapture`, `execution`, `kernels` and `memory` records, defaults `--seed 42` and
 `--dtype bfloat16`), and serves it through `build_and_serve`. `CallRecorder` replaces
 `AsyncLLM.generate` on the class for the run and writes one line per call as it
 finishes: the prompt is already token ids there, `session_id` has already been read
@@ -3315,6 +3321,16 @@ or incomplete observations remain explicit unknowns. Record the observed version
 callback signature and response fields; exact version equality is not required.
 These startup scheduler-pool facts neither measure physical per-GPU allocation
 nor track later elastic changes. Do not relabel historical benchmark metadata.
+
+`bench/core/execution_metadata.py::capture_memory` adds a third read-only worker
+RPC beside the graph and kernel snapshots. It records `memory`: each worker's
+`requested_memory`, `model_runner.model_memory_usage`, `total_consumed`,
+`peak_activation_memory`, `cudagraph_memory_estimate` and
+`available_kv_cache_memory_bytes`, under vLLM's names (the same in 0.31 and
+0.33), with ranks, `init_snapshot` and cache settings. The budget satisfies
+`available = requested - total_consumed - peak_activation_memory`; with
+`kv_cache_memory_bytes` vLLM skips profiling and the profiled terms are null,
+never derived. It is provenance for a matched `mem_util`, not a simulator input.
 
 Use `bench/core/validate.py::_bench_latencies`, the implementation shared by
 `bench validate` and committed summaries, rather than ad hoc metric formulas.

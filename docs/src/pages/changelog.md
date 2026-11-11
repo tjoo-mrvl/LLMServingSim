@@ -188,6 +188,23 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   0.31.0, and other catalogs and backends are unchecked on 0.33. See
   [Installation → vLLM → Choosing the vLLM version](https://llmservingsim.ai/docs/getting-started/installation/vllm#choosing-the-vllm-version).
 
+- `bench run` and `bench serve` record each GPU's memory accounting from vLLM
+  under `memory` in `meta.json` and `engine_start.json`. The fields keep vLLM's
+  names: `requested_memory`, the weights (`model_memory_usage`),
+  `total_consumed`, `peak_activation_memory`, `cudagraph_memory_estimate` and
+  the KV budget `available_kv_cache_memory_bytes`. Each worker also records its
+  ranks, startup memory snapshot and cache settings. A third read-only worker
+  call reads them once after startup; nothing is measured, and nothing uses them
+  as an input. They show what a simulator `mem_util` matched to vLLM's block
+  count absorbs. The `mem_util` guide now also covers single-engine runs, whose
+  `kv_cache.capacity` reads `unknown`: their raw `kv_cache.num_gpu_blocks` is the
+  one engine's count, matched as in the RTX 4090 example. Checked on an A10G with
+  vLLM 0.31 and 0.33: the KV budget equals
+  `requested_memory - total_consumed - peak_activation_memory` and covers the
+  recorded block count. With `--kv-cache-memory-bytes` the profiled terms are
+  null. See
+  [Bench CLI → Memory metadata](https://llmservingsim.ai/docs/reference/bench-cli#memory-metadata).
+
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch
   reserve that grows with the row count must fit, and a point that does not now

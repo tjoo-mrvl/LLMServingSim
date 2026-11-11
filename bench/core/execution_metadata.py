@@ -21,6 +21,49 @@ class ExecutionObserver:
         except Exception as exc:
             return {'status': 'unknown', 'reason': f'{type(exc).__name__}: {exc}'}
 
+    def serving_memory_snapshot(self):
+        """vLLM's own accounting of this worker's memory, read once."""
+        try:
+            return dict(status='observed', **memory_terms(self))
+        except Exception as exc:
+            return {'status': 'unknown', 'reason': f'{type(exc).__name__}: {exc}'}
+
+
+# What vLLM's GPU worker keeps from determine_available_memory, under its own
+# names (0.31 and 0.33 alike). total_consumed is the free memory the worker used
+# from its init snapshot through the profiling forward; peak_activation_memory
+# is that forward's transient peak plus cudagraph_memory_estimate when
+# VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS applies it; and
+#     available_kv_cache_memory_bytes
+#         = requested_memory - total_consumed - peak_activation_memory.
+# With kv_cache_memory_bytes set, vLLM skips that profiling and keeps none of
+# them, so they are recorded as None rather than derived.
+_PROFILED_MEMORY_TERMS = ('total_consumed', 'peak_activation_memory',
+                          'cudagraph_memory_estimate', 'available_kv_cache_memory_bytes')
+
+
+def memory_terms(worker):
+    from vllm import envs
+    from vllm.distributed import get_world_group
+    from vllm.distributed.parallel_state import get_dp_group, get_pp_group, get_tp_group
+
+    def whole(value):
+        return None if value is None else int(value)
+
+    cache, snapshot = worker.cache_config, worker.init_snapshot
+    return dict(
+        # WORLD already includes the DP offset, as in snapshot_worker.
+        rank=get_world_group().rank, dp_rank=get_dp_group().rank_in_group,
+        pp_rank=get_pp_group().rank_in_group, tp_rank=get_tp_group().rank_in_group,
+        gpu_memory_utilization=cache.gpu_memory_utilization,
+        kv_cache_memory_bytes=whole(cache.kv_cache_memory_bytes),
+        init_snapshot=dict(total_memory=whole(snapshot.total_memory),
+                           free_memory=whole(snapshot.free_memory)),
+        requested_memory=whole(worker.requested_memory),
+        model_memory_usage=whole(worker.model_runner.model_memory_usage),
+        cudagraph_memory_estimate_applied=bool(envs.VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS),
+        **{name: whole(getattr(worker, name, None)) for name in _PROFILED_MEMORY_TERMS})
+
 
 def snapshot_worker(worker, declared_config=None):
     from profiler.core.execution_metadata import (
@@ -124,7 +167,7 @@ async def _every_worker(engine, method, args=()):
     if isinstance(identities, (list, tuple)) and len(identities) > 1 and callable(call_one):
         # The load-balancing client's public collective RPC invokes every
         # DP engine but returns only the first engine's result. Preserve
-        # each result here; both callers still require global coverage,
+        # each result here; every caller still requires global coverage,
         # so a client managing only some DP engines cannot claim success.
         workers = await asyncio.gather(*(
             call_one('collective_rpc', method, 30, args, {}, engine=identity)
@@ -163,6 +206,30 @@ async def capture_execution(engine):
         return {'status': 'unknown', 'reason': f'{type(exc).__name__}: {exc}'}
 
 
+async def _every_worker_record(engine, method):
+    """One record per worker of the deployment, from every DP engine.
+
+    Refuses a DP client that returns fewer workers than the deployment has.
+    """
+    workers = []
+    def flatten(value):
+        # A DP client answers once per engine, each with its workers' list.
+        if isinstance(value, list):
+            for item in value:
+                flatten(item)
+        elif isinstance(value, dict):
+            workers.append(value)
+        else:
+            raise ValueError(f'Unexpected {method} response')
+    flatten(await _every_worker(engine, method))
+    parallel = engine.vllm_config.parallel_config
+    expected = (parallel.tensor_parallel_size * parallel.pipeline_parallel_size
+                * parallel.data_parallel_size)
+    if len(workers) != expected:
+        raise ValueError(f'{len(workers)} of {expected} workers answered')
+    return workers
+
+
 async def capture_kernels(engine):
     """Every worker's attention backends and MoE kernels, as one record.
 
@@ -171,22 +238,7 @@ async def capture_kernels(engine):
     a DP client that returns fewer workers than the deployment has.
     """
     try:
-        workers = []
-        def flatten(value):
-            # A DP client answers once per engine, each with its workers' list.
-            if isinstance(value, list):
-                for item in value:
-                    flatten(item)
-            elif isinstance(value, dict):
-                workers.append(value)
-            else:
-                raise ValueError('Unexpected worker kernel response')
-        flatten(await _every_worker(engine, 'serving_kernel_snapshot'))
-        parallel = engine.vllm_config.parallel_config
-        expected = (parallel.tensor_parallel_size * parallel.pipeline_parallel_size
-                    * parallel.data_parallel_size)
-        if len(workers) != expected:
-            raise ValueError(f'{len(workers)} of {expected} workers answered')
+        workers = await _every_worker_record(engine, 'serving_kernel_snapshot')
         for worker in workers:
             if worker.get('status') != 'observed':
                 return worker
@@ -197,5 +249,27 @@ async def capture_kernels(engine):
         return dict(status='observed', workers=len(workers),
                     attention=sorted((dict(entry) for entry in attention), key=str),
                     moe=sorted((dict(entry) for entry in moe), key=str))
+    except Exception as exc:
+        return {'status': 'unknown', 'reason': f'{type(exc).__name__}: {exc}'}
+
+
+async def capture_memory(engine):
+    """Every worker's memory terms (``memory_terms``), in global rank order.
+
+    Recorded to explain a KV cache budget, for instance a simulator
+    ``mem_util`` calibrated to the observed block count; nothing reads it as an
+    input. Unknown, with a reason, under the same rule as ``capture_kernels``.
+    """
+    try:
+        workers = await _every_worker_record(engine, 'serving_memory_snapshot')
+        for worker in workers:
+            if worker.get('status') != 'observed':
+                return worker
+        ranks = sorted(worker['rank'] for worker in workers)
+        if len(set(ranks)) != len(ranks):
+            raise ValueError(f'Workers report repeated ranks {ranks}')
+        return dict(status='observed', workers=sorted(
+            ({key: value for key, value in worker.items() if key != 'status'}
+             for worker in workers), key=lambda worker: worker['rank']))
     except Exception as exc:
         return {'status': 'unknown', 'reason': f'{type(exc).__name__}: {exc}'}

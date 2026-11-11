@@ -166,7 +166,10 @@ is not overwritten. Final results require `meta.json`, `requests.jsonl` and
                      per sub-config; execution -- effective worker graph
                      policy after capture, or unknown with a reason;
                      kernels -- attention backends and MoE kernel classes
-                     the workers' models hold, or unknown with a reason
+                     the workers' models hold, or unknown with a reason;
+                     memory -- each worker's memory accounting from vLLM
+                     (weights, consumed memory, activation peak, CUDA graph
+                     estimate, KV budget), or unknown with a reason
   requests.jsonl     per request: request_id, input_toks, output_toks,
                      arrival_time, queued_ts, scheduled_ts,
                      first_token_ts, last_token_ts
@@ -213,6 +216,34 @@ read, or the DP client returns fewer workers than the deployment has, the record
 is `unknown` with a reason. `bench validate` compares it with the profile the
 simulation read.
 
+### Memory metadata
+
+A third read-only worker RPC records `memory`: for every worker, in global
+rank order, the terms vLLM's `determine_available_memory` computed the KV
+cache budget from, under vLLM's own names. They are the same in vLLM 0.31 and
+0.33.
+
+| Field | Meaning |
+| --- | --- |
+| `rank`, `dp_rank`, `pp_rank`, `tp_rank` | The worker's global rank and its rank in each parallel group |
+| `gpu_memory_utilization`, `kv_cache_memory_bytes` | The cache settings the worker read |
+| `init_snapshot` | `total_memory` and `free_memory` of the device when the worker started, before it loaded the model |
+| `requested_memory` | `ceil(total_memory * gpu_memory_utilization)` |
+| `model_memory_usage` | Memory the weights took while loading |
+| `total_consumed` | Free memory the worker used from `init_snapshot` until after its profiling forward: the weights, memory outside PyTorch, and PyTorch buffers that stay allocated |
+| `peak_activation_memory` | The profiling forward's transient peak above what stays allocated, plus `cudagraph_memory_estimate` when `cudagraph_memory_estimate_applied` |
+| `cudagraph_memory_estimate` | vLLM's estimate of the CUDA graph pool, made before capture |
+| `cudagraph_memory_estimate_applied` | `VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS`, on by default |
+| `available_kv_cache_memory_bytes` | `requested_memory - total_consumed - peak_activation_memory`: the budget the worker's KV cache blocks are cut from |
+
+With `--kv-cache-memory-bytes`, vLLM skips its memory profiling, so the four
+profiled terms are `null`. These are vLLM's own accounting, read once after
+startup; nothing is measured and nothing reads them as an input. They show what
+a calibrated simulator `mem_util` absorbs; see
+[Cluster config → Nested memory utilization override](/docs/reference/cluster-config#nested-memory-utilization-override).
+If any worker cannot be read, the record is `unknown` with a reason, as for
+`kernels`.
+
 ### KV capacity metadata
 
 `kv_cache.capacity` schema 1 qualifies the preserved raw client fields. On the
@@ -238,6 +269,13 @@ is not an admission requirement. Resolve-only
 uses the same contract. Startup facts do not track later elastic changes;
 historical runs keep their original fields and recorded-version semantics.
 
+A single-engine run (`capacity.configured_dp_size: 1`) records
+`status: unknown` with "external, local-only, offline or dynamic topology is
+unsupported". vLLM sets the local DP rank of every single-engine deployment,
+and the observer refuses any run where it is set. vLLM adds the READY counts of
+the engines it is connected to, and here there is one, so the raw
+`kv_cache.num_gpu_blocks` is that engine's own block count.
+
 The dataset is never modified — generation lives in
 `workloads/generators`.
 
@@ -247,8 +285,8 @@ Agent benchmarks such as BFCL and OSWorld are Python harnesses that talk to
 an OpenAI-compatible server and choose each request from the last answer, so
 their traffic cannot be replayed from a file; it has to be captured while they
 run. `bench serve` serves vLLM's own API server on the engine `bench run`
-builds (same compilation settings, stat logger, KV-capacity, `execution` and
-`kernels` records) and records every call on `AsyncLLM.generate`, the method all
+builds (same compilation settings, stat logger, KV-capacity, `execution`,
+`kernels` and `memory` records) and records every call on `AsyncLLM.generate`, the method all
 the server's handlers end in. The prompt is then already token ids, the session id
 has already been read from the `X-Session-ID` header (or the `session_id` request
 field), and the outputs are the engine's own: the harness needs no

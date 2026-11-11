@@ -149,7 +149,11 @@ model*. Serving two precisions of one model is two **model configs**.
 > `mem_util`. Do not treat a DP frontend aggregate as one pool. Historical
 > single-engine references retain `kv_cache.num_gpu_blocks`.
 > On the bundled RTX 4090 example, `mem_util: 0.833919` matches the recorded
-> capacity of 2,588 blocks.
+> capacity of 2,588 blocks. A new single-engine run (DP 1) records its capacity
+> as `unknown`; its raw `kv_cache.num_gpu_blocks` sums that one engine, so match
+> it the same way. The run's `memory` record (vLLM's own terms for each GPU)
+> shows what the matched value absorbs besides the weights: memory outside
+> PyTorch, the activation peak and the CUDA graph estimate.
 
 **`npu_mem.mem_util` is the nested CLI override.** The other runtime overrides are plain instance keys;
 `mem_util` lives inside `npu_mem` because its only job is to scale `mem_size`. It must be a

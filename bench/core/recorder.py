@@ -62,6 +62,15 @@ def write_meta(output_dir: Path, **fields: Any) -> None:
         method, experts and prepare/finalize classes, unique across layers and
         workers. ``status`` is ``unknown`` with a ``reason`` when any worker
         could not be read. ``bench validate`` compares it with the profile.
+    ``memory``
+        Each worker's memory accounting from vLLM's
+        ``determine_available_memory``, under vLLM's names and in global rank
+        order (``workers``): ``requested_memory``, ``model_memory_usage``,
+        ``total_consumed``, ``peak_activation_memory``,
+        ``cudagraph_memory_estimate``, ``available_kv_cache_memory_bytes``,
+        with the worker's ranks, ``init_snapshot`` and cache settings. The
+        profiled terms are null when ``kv_cache_memory_bytes`` made vLLM skip
+        its profiling. ``unknown`` with a ``reason`` like ``kernels``.
 
     These are absent from runs recorded before they existed, and can be
     ``{}`` if collection failed, so read them with ``meta.get(...)`` rather than

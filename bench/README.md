@@ -197,7 +197,7 @@ OpenAI-compatible server and choose each request from the last answer, so their
 traffic cannot be replayed from a file: it has to be captured while they run.
 `bench serve` is that capture. It serves vLLM's own API server on the engine
 `bench run` builds (same compilation settings, stat logger, KV-capacity,
-`execution` and `kernels` records) and records every call on the one method all
+`execution`, `kernels` and `memory` records) and records every call on the one method all
 the server's handlers end in, `AsyncLLM.generate`. The prompt is then already
 token ids, the session id has already been read from the `X-Session-ID` header
 (or the `session_id` request field), and the outputs are the engine's own, so
@@ -442,13 +442,25 @@ point: each attention-like layer class with the backend it resolved to (draft
 layers marked), and each MoE layer's quant method, experts and prepare/finalize
 classes, unique across layers and workers. A worker that cannot be read leaves
 it `unknown` with a reason. `bench validate` compares it with the profile.
+New runs also record `memory`, under the same rule: each worker's accounting
+from vLLM's `determine_available_memory`, under vLLM's names and in global
+rank order. The fields are `requested_memory`, `model_memory_usage`,
+`total_consumed`, `peak_activation_memory`, `cudagraph_memory_estimate` and
+`available_kv_cache_memory_bytes`, which equals
+`requested_memory - total_consumed - peak_activation_memory`. Each worker also
+records its ranks, startup memory snapshot and cache settings. The profiled
+terms are null when `--kv-cache-memory-bytes` made vLLM skip its profiling.
+Nothing reads `memory` as an input; it explains a matched simulator `mem_util`.
 For new runs, match each simulator instance to its rank in
 `kv_cache.capacity.per_engine` only when `capacity.status` is `complete`.
 The reviewed vLLM 0.31 client sums connected DP engines in the raw
 `kv_cache.num_gpu_blocks` and retains the last READY `block_size`; their
 `num_kv_tokens` product is not a general aggregate token capacity. Never divide
-the total by DP to invent per-engine budgets. Equal memory-utilization settings
-alone do not account for vLLM's activation budget.
+the total by DP to invent per-engine budgets. A single-engine run (DP 1) records
+`capacity` as `unknown`, because the observer refuses the local DP rank vLLM
+sets for one engine; its raw `num_gpu_blocks` sums that one engine and is the
+count to match. Equal memory-utilization settings alone do not account for
+vLLM's activation budget.
 
 The bounded observer retains native READY payloads during engine construction
 and restores the callback before decoding or request submission. It adds no
