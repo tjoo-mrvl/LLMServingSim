@@ -1065,8 +1065,10 @@ A refresh only rewrites what it measured. `engine_effective` and
 `engine_resolved` describe the **deepest main engine**. An ordinary category
 slice updates them for its selected TP when its required depth equals the
 all-axis depth. A shallower slice or an MTP slice preserves them; the drafter
-engine has different cache requirements. `attention_grid` may only be rewritten
-by a run that swept attention.
+engine has different cache requirements. So does an attention engine with one
+layer per attention type (catalog `attention_stack: one_per_type`), whose
+reordered stack instead joins the attention and skew acquisition identities.
+`attention_grid` may only be rewritten by a run that swept attention.
 
 `attention_grid` uses a shorthand rather than
 listing every point:

@@ -219,7 +219,9 @@ The main contributors to acquisition time, in rough order of effect:
    measures (`Category.stack_axes`), and `run_full` boots one engine per
    distinct depth. DeepSeek-V3.2 and GLM-5 need 4 layers for their MLP axis and
    **1** for attention. Qwen3.8-27B and MiniMax-M3 vary on the attention axis too, so
-   they gain nothing. Fewer layers also means a larger `num_cache_tokens`, so
+   they gain nothing. A catalog with `attention_stack: one_per_type` gives the
+   attention engine one layer per attention type instead (Beam: sliding then full,
+   with dense MLPs). Fewer layers also means a larger `num_cache_tokens`, so
    more shots clear the feasibility filters -- wider coverage, and a grid not
    row-for-row comparable with a deeper run's.
 

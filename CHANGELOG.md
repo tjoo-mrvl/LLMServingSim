@@ -268,6 +268,26 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   ratio 1.000 for both kernels, 5th–95th percentile 0.994–1.007). See
   [Output bundle](https://llmservingsim.ai/docs/profiler/output-bundle).
 
+- A catalog can give the attention sweep a shorter engine with
+  `attention_stack: one_per_type`: one layer of each attention type, in order of
+  first appearance, each with a dense MLP when the model has dense layers. The
+  attention category and the skew sweep on its engine use it; other categories
+  keep the shortest prefix of the checkpoint's layers. Beam's prefix for
+  attention is layers 0–5, five sliding layers and three MoE layers that every
+  attention shot would run without measuring; one per type is
+  `[sliding_attention, full_attention]` with dense MLPs. The checkpoint must
+  declare `layer_types` and `mlp_layer_types` for every layer; an explicit
+  `--num-hidden-layers` or depth/schedule `--hf-override` keeps the prefix. The
+  stack joins the attention and skew acquisition identities, checked by the
+  worker against the model it built, so a table measured on the prefix engine is
+  never resumed on this one, and the engine never describes the bundle in
+  `meta.yaml`. Catalogs without the field keep their engines and identities.
+  Checked on an A10G with a reduced Beam under vLLM 0.33: both attention kernels
+  matched the six-layer prefix's timings (median ratio 1.000, 5th–95th percentile
+  0.990–1.010), the sweep ran 1.6–1.9× faster, the pinned pool fell to 1,772
+  blocks, and the run resumed its own table and refused the prefix engine's. See
+  [Adding a model architecture → One layer per attention type](https://llmservingsim.ai/docs/profiler/adding-model-architecture#one-layer-per-attention-type).
+
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch
   reserve that grows with the row count must fit, and a point that does not now

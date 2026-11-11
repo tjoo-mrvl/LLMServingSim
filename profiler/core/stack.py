@@ -517,6 +517,69 @@ def minimal_layer_count(cfg: dict[str, Any]) -> int:
     return minimal_layer_count_for(cfg, ALL_AXES)
 
 
+def one_layer_per_attention_type(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Overrides for an engine of one decoder layer per attention type.
+
+    For a catalog with ``attention_stack: one_per_type``: instead of the
+    shortest prefix reaching every attention type, the attention category's
+    engine runs one layer of each, in order of first appearance -- Beam's
+    ``[sliding_attention, full_attention]`` rather than its layers 0-5, three
+    of which are MoE. Every layer gets a dense MLP when the model has dense
+    layers (its cheapest; the category does not measure it), otherwise its own.
+
+    The result is the ``num_hidden_layers`` and the two per-layer schedules to
+    write, so only a config declaring both for every layer, with ``layer_types``
+    the only attention axis, can be rewritten this way; anything else raises.
+    """
+    inner = text_config(cfg)
+    n = _num_layers(inner)
+    attn, mlp = inner.get("layer_types"), inner.get("mlp_layer_types")
+    if not (n and isinstance(attn, list) and isinstance(mlp, list)
+            and len(attn) >= n and len(mlp) >= n):
+        raise ValueError("One layer per attention type needs layer_types and "
+                         "mlp_layer_types declared for every decoder layer")
+    stack = resolve_stack(cfg)
+    if (any(spec.sparse for spec in stack)
+            or [spec.attn for spec in stack] != [str(value) for value in attn[:n]]):
+        raise ValueError("One layer per attention type needs layer_types to be the "
+                         "only attention axis")
+    first: dict[str, int] = {}
+    for index, spec in enumerate(stack):
+        first.setdefault(spec.attn, index)
+    dense = next((mlp[i] for i, spec in enumerate(stack) if spec.mlp == MLP_DENSE), None)
+    order = sorted(first.values())
+    return dict(num_hidden_layers=len(order),
+                layer_types=[attn[i] for i in order],
+                mlp_layer_types=[mlp[i] if dense is None else dense for i in order])
+
+
+def engine_stack_of(cfg: dict[str, Any]) -> dict[str, Any]:
+    """The depth and per-layer schedules a booted engine's own config runs.
+
+    In :func:`one_layer_per_attention_type`'s form, so a worker can check the
+    stack its acquisition identity names against what it actually built.
+    """
+    inner = text_config(cfg)
+    n = _num_layers(inner)
+    return dict(num_hidden_layers=n,
+                layer_types=list(inner.get("layer_types") or [])[:n],
+                mlp_layer_types=list(inner.get("mlp_layer_types") or [])[:n])
+
+
+def with_engine_stack(cfg: dict[str, Any], stack: dict[str, Any]) -> dict[str, Any]:
+    """A copy of ``cfg`` whose decoder is ``stack`` (``one_layer_per_attention_type``).
+
+    Written into the backbone, where ``text_config`` reads the depth and
+    schedules, so the reordered layers are the engine's whole source model.
+    """
+    result = copy.deepcopy(cfg)
+    inner = result.get("text_config")
+    target = inner if isinstance(inner, dict) and inner else result
+    for name in ("num_hidden_layers", *PER_LAYER_SCHEDULES):
+        target[name] = copy.deepcopy(stack[name])
+    return result
+
+
 def describe(cfg: dict[str, Any]) -> str:
     """One-line summary for the run log, so the choice is visible.
 

@@ -58,8 +58,13 @@ def measurement_token(identity):
 def layerwise_identity(catalog, iterations, *, scope_contexts=None,
                           component_layout_sha256=None, attention_lookup_sha256=None,
                           runtime_sha256=None, expected_contexts=None, runtime_versions=None,
-                          native_profile_sha256=None):
-    """Host and worker must agree before timings can acquire this identity."""
+                          native_profile_sha256=None, engine_stack=None):
+    """Host and worker must agree before timings can acquire this identity.
+
+    ``engine_stack`` is a catalog-requested one-layer-per-attention-type
+    engine (``config.category_engine_stack``); absent for the usual prefix,
+    so every other identity is unchanged.
+    """
     if component_layout_sha256 is not None and (
             not isinstance(component_layout_sha256, str) or len(component_layout_sha256) != 64
             or any(char not in '0123456789abcdef' for char in component_layout_sha256)):
@@ -96,6 +101,8 @@ def layerwise_identity(catalog, iterations, *, scope_contexts=None,
                 or any(c not in '0123456789abcdef' for c in native_profile_sha256)):
             raise ValueError('Invalid native profile identity')
         identity['native_profile_sha256'] = native_profile_sha256
+    if engine_stack is not None:
+        identity['engine_stack'] = checked_engine_stack(engine_stack)
     if expected_contexts is not None:
         from .hooks.callable_context import expected_counts, contextual_catalog
         counts = expected_counts(expected_contexts)
@@ -104,6 +111,33 @@ def layerwise_identity(catalog, iterations, *, scope_contexts=None,
         identity['expected_contexts'] = [dict(layer=k[0], context=k[1], context_tokens=k[2], invocations=v)
                                         for k, v in sorted(counts.items())]
     return identity
+
+
+def checked_engine_stack(engine_stack):
+    """A one-layer-per-type engine stack as plain JSON (see ``stack.one_layer_per_attention_type``)."""
+    if (type(engine_stack) is not dict
+            or set(engine_stack) != {'num_hidden_layers', 'layer_types', 'mlp_layer_types'}):
+        raise ValueError('An engine stack names num_hidden_layers, layer_types and mlp_layer_types')
+    depth = engine_stack['num_hidden_layers']
+    schedules = [engine_stack['layer_types'], engine_stack['mlp_layer_types']]
+    if (type(depth) is not int or depth < 1
+            or any(type(values) is not list or len(values) != depth
+                   or any(type(value) is not str or not value for value in values)
+                   for values in schedules)):
+        raise ValueError('An engine stack needs one nonempty string per layer in each schedule')
+    return dict(num_hidden_layers=depth, layer_types=list(schedules[0]),
+                mlp_layer_types=list(schedules[1]))
+
+
+def verify_engine_stack(vllm_config, engine_stack):
+    """Refuse a worker whose model runs a different stack than its identity names."""
+    if engine_stack is None:
+        return None
+    from .stack import engine_stack_of
+    expected = checked_engine_stack(engine_stack)
+    if engine_stack_of(vllm_config.model_config.hf_config.to_dict()) != expected:
+        raise ValueError('The engine runs a different layer stack than its acquisition identity names')
+    return expected
 
 
 def layerwise_measurement(catalog, iterations, **kwargs):

@@ -107,7 +107,7 @@ def _verified_builder_outputs(runner, requests, state_layers):
 
 
 def measure(runner, shot_dict, catalog, iterations=3, *, scope_contexts=None,
-            attention_lookup_sha256=None, component_layout_contract=None):
+            attention_lookup_sha256=None, component_layout_contract=None, engine_stack=None):
     """Capture individual forwards through the common eager CUDA collector."""
     import torch
     from .batch import Shot
@@ -181,7 +181,7 @@ def measure(runner, shot_dict, catalog, iterations=3, *, scope_contexts=None,
                 measurement_protocol=protocol(PROTOCOL, attention_lookup_sha256),
                 measurement_sha256=measurement_fingerprint(scope_contexts, catalog=catalog,
                     component_layout_contract=component_layout_contract,
-                    attention_lookup_sha256=attention_lookup_sha256),
+                    attention_lookup_sha256=attention_lookup_sha256, engine_stack=engine_stack),
                 conservation_delta_us=deltas,
                 cuda_kernel_counts=audit["per_forward_activity_counts"],
                 excluded_gpu_annotations=audit["excluded_annotations"],

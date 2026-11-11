@@ -20,6 +20,7 @@ import gc
 import json
 import shutil
 import tempfile
+import dataclasses
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -369,9 +370,15 @@ def _private_engine_overrides(value):
 
 def spin_up(
     args: ProfileArgs, tp: int, stack_axes: tuple[str, ...] = ALL_AXES,
-    *, native_profile=None, engine_overrides=None,
+    *, native_profile=None, engine_overrides=None, stack=None,
 ) -> tuple[LLM, dict[str, Any], Path]:
     """Construct a vLLM engine ready for profiling.
+
+    ``stack`` is a one-layer-per-attention-type engine stack
+    (``config.category_engine_stack``), or None for the usual prefix. It
+    is written into the model config this engine is built from, so the
+    reordered stack is the engine's whole source model (a prefix of it would
+    have to cover the original depth), and the usual shrinking then keeps it.
 
     Side effect: creates a temporary directory containing
     ``config.json`` (the contents of ``args.model_config``) and
@@ -390,6 +397,13 @@ def spin_up(
               cleaned up.
     """
     overrides = _private_engine_overrides(engine_overrides)
+    if stack is not None:
+        from .stack import with_engine_stack
+        log.info("this engine runs one layer per attention type instead of the %d-layer prefix: "
+                 "layer_types %s, mlp_layer_types %s",
+                 minimal_layer_count_for(args.model_config or {}, stack_axes),
+                 stack["layer_types"], stack["mlp_layer_types"])
+        args = dataclasses.replace(args, model_config=with_engine_stack(args.model_config, stack))
     kwargs = fuse_engine_kwargs(args, tp, stack_axes, native_profile=native_profile)
     kwargs.update(overrides)
     from .hooks.dummy_weights import validate_execution_scope

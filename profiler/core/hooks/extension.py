@@ -118,17 +118,21 @@ class Extension:
         return runtime_semantic(self.model_runner, profile_tp)
 
     def skew_measure(self, shot_dict, catalog, iterations=3, scope_contexts=None,
-                     attention_lookup_semantic=None, component_layout_contract=None):
+                     attention_lookup_semantic=None, component_layout_contract=None,
+                     engine_stack=None):
         from .capture_scope_contract import normalize_contexts
+        from profiler.core.measurement import verify_engine_stack
         normalize_contexts(scope_contexts, catalog)
         if type(iterations) is not int or iterations < 1:
             raise ValueError('A positive timed-forward count is required')
+        engine_stack = verify_engine_stack(self.model_runner.vllm_config, engine_stack)
         from .skew_measurement import measure
         from .attention_lookup import verify
         attention_lookup_sha256 = verify(self.model_runner, attention_lookup_semantic)
         return measure(self.model_runner, shot_dict, catalog, iterations, scope_contexts=scope_contexts,
                        attention_lookup_sha256=attention_lookup_sha256,
-                       component_layout_contract=component_layout_contract)
+                       component_layout_contract=component_layout_contract,
+                       engine_stack=engine_stack)
 
     def fire(
         self,
@@ -141,6 +145,7 @@ class Extension:
         attention_lookup_semantic: dict[str, Any] | None = None,
         component_layout_contract: dict[str, Any] | None = None,
         native_profile_contract: dict[str, Any] | None = None,
+        engine_stack: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """Run one profiling shot and return per-layer timings.
 
@@ -153,6 +158,9 @@ class Extension:
             kind: Ordinary category name; MoE uses component RPCs.
             iterations: Number of timed forward passes (averaged via
                 the hook's invocation count). Default 3.
+            engine_stack: The one-layer-per-attention-type stack the host
+                booted this engine with, checked against the model it built
+                and part of the acquisition identity; None for a prefix.
 
         Returns:
             List of ``TimingSample`` as plain dicts (pickled back to host).
@@ -164,7 +172,8 @@ class Extension:
             raise ValueError('A positive timed-forward count is required')
         # Reject malformed contracts before sampler mutation, cache setup,
         # warmup or any measured GPU work.
-        from profiler.core.measurement import layerwise_measurement
+        from profiler.core.measurement import layerwise_measurement, verify_engine_stack
+        engine_stack = verify_engine_stack(self.model_runner.vllm_config, engine_stack)
         attention_lookup_sha256 = None
         if kind == 'attention':
             from .attention_lookup import verify
@@ -202,7 +211,8 @@ class Extension:
                 self._native_profile_scope = native_profile_sha256
         acquisition = layerwise_measurement(slice_, iterations, scope_contexts=scope_contexts,
             component_layout_sha256=component_layout_sha256, runtime_sha256=runtime_sha256,
-            attention_lookup_sha256=attention_lookup_sha256, native_profile_sha256=native_profile_sha256)
+            attention_lookup_sha256=attention_lookup_sha256, native_profile_sha256=native_profile_sha256,
+            engine_stack=engine_stack)
 
         # vLLM 0.28's V2 model runner -- which every dense model takes --
         # holds a sampler that is not an nn.Module, so it never becomes a

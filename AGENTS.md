@@ -350,6 +350,24 @@ everything else → all), `stack.minimal_layer_count_for` answers per axis set,
 and `run_full` boots one engine per distinct depth — deepest first, since that
 engine's shapes are what `meta.yaml` and `--attention-max-kv` must describe.
 
+A catalog may opt its attention-only categories into one layer per attention
+type (`Architecture.attention_stack: one_per_type`,
+`config.category_engine_stack` → `stack.one_layer_per_attention_type`): one
+layer of each type in order of first appearance, with a dense MLP when the
+model has dense layers. Beam's prefix for attention is layers 0–5, three of
+them MoE; one per type is `[sliding_attention, full_attention]`. It needs
+`layer_types` and `mlp_layer_types` declared for every layer and no sparse
+layers; an explicit depth or schedule override keeps the prefix. `spin_up`
+writes the stack into the engine's source config (`stack.with_engine_stack`),
+because it is not a prefix of the checkpoint, so `materialize_prefix` must not
+check it against the original depth. Engines are grouped by (depth, stack),
+prefix engines first; a one-per-type engine is never authoritative for
+`engine_effective` / `engine_resolved`. Its stack joins the attention and skew
+identities (`engine_stack`; absent for every prefix engine), passed to the
+worker's `fire` / `skew_measure` and checked there against the live config
+(`measurement.verify_engine_stack`); the host derives it wherever needed,
+including CPU-only `plan-skew`.
+
 Where it lands, from each checkpoint's own config:
 
 | model | all axes | attention only |
@@ -444,9 +462,10 @@ everything else over from the file:
   the one whose shapes the simulator will run, which is why `run_full` probes
   limits there. A `--profile-mtp` refresh boots a different model (one extra
   full-attention layer, a conv state widened by `num_speculative_tokens`), and
-  a category slice may boot a shallower stack. MTP and shallower slices are
-  not authoritative; an ordinary slice whose required depth equals the
-  all-axis depth updates the selected TP's main-engine metadata.
+  a category slice may boot a shallower stack. MTP, shallower and
+  one-per-attention-type slices are not authoritative; an ordinary prefix slice
+  whose required depth equals the all-axis depth updates the selected TP's
+  main-engine metadata.
   Letting the MTP pass write them put `block_size: 800` and half the KV cache
   into Qwen3.8-27B's bundle where the main engine resolves **784** and
   19,839,182 — and `_resolve_block_size` reads that block size whenever

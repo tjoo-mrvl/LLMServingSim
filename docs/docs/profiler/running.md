@@ -842,7 +842,12 @@ measures, and the profiler boots one engine per distinct depth. DeepSeek-V3.2
 and GLM-5 need 4 layers for their MLP axis (`first_k_dense_replace 3`) and
 **1** for attention, since every one of their layers has the same attention:
 fewer executed layers per shot, while preserving the requested architectural axis. Qwen3.8-27B and
-MiniMax-M3 vary on the attention axis too, so they gain nothing here.
+MiniMax-M3 vary on the attention axis too, so they gain nothing here. A catalog
+can instead ask for one layer per attention type in the attention engine
+(`attention_stack: one_per_type`): Beam's attention sweep then runs
+`[sliding_attention, full_attention]` with dense MLPs rather than its first six
+layers, three of them MoE. See
+[one layer per attention type](./adding-model-architecture#one-layer-per-attention-type).
 
 Fewer layers means a larger `num_cache_tokens`, which the feasibility filters
 read, so more shots pass — wider coverage, and a grid that is not row-for-row

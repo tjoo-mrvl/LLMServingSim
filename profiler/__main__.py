@@ -872,11 +872,15 @@ def main(argv: list[str] | None = None) -> int:
             catalog = _entry_dict(entries, architecture)
             layout_contract = recorded_contract_for_skew(root / f"tp{tp}", architecture,
                 choices, planned, logical_tp=tp, logical_ep=1, block_size=limits.block_size)
+            from profiler.core.config import category_engine_stack
+            from profiler.core.stack import ATTENTION_AXES
             completed = set() if planned.force else _existing_keys(root / f"tp{tp}" / "skew.csv", catalog,
                                        planned.skew_rounds, planned.measurement_iterations,
                                        block_size=limits.block_size, scope_contexts=scope_contexts,
                                        attention_lookup_sha256=attention_sha,
-                                       component_layout_contract=layout_contract)
+                                       component_layout_contract=layout_contract,
+                                       engine_stack=category_engine_stack(
+                                           architecture, planned, ATTENTION_AXES))
             plans[tp], _ = complete_plan(planned, limits, root / f"tp{tp}" / "attention.csv",
                 architecture, completed, existing_csv=None if planned.force else root / f"tp{tp}" / "skew.csv")
         print(json.dumps(plans, indent=2))

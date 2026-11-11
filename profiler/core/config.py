@@ -640,6 +640,20 @@ class Architecture(BaseModel):
     mtp: MtpSection | None = None
     component_layouts: dict[str, ComponentLayoutGroup] = Field(default_factory=dict)
     native_profile: Literal['hybrid-residual'] | None = None
+    attention_stack: Literal["one_per_type"] | None = None
+    """How the engine of an attention-only category (attention,
+    linear_attention, and the skew sweep on the attention engine) is shrunk.
+
+    Unset: the shortest prefix of the checkpoint's layers reaching every
+    attention type, as for every other category. ``one_per_type``: one layer
+    of each attention type, in order of first appearance, with a dense MLP
+    (``stack.one_layer_per_attention_type``). Beam's first full-attention
+    layer is layer 5, so its prefix holds five sliding layers and three MoE
+    layers that every attention shot would run; one per type is
+    ``[sliding_attention, full_attention]`` with dense MLPs. The checkpoint
+    must declare ``layer_types`` and ``mlp_layer_types`` for every layer. The
+    stack joins the attention and skew acquisition identities, and the engine
+    never describes the bundle in ``meta.yaml``."""
 
     # ------------------------------------------------------------------
     # Validation
@@ -647,6 +661,9 @@ class Architecture(BaseModel):
 
     @model_validator(mode="after")
     def _check_catalog(self) -> "Architecture":
+        if self.attention_stack is not None and self.native_profile is not None:
+            raise ValueError("attention_stack does not apply to a native profile, "
+                             "which declares its own engine settings")
         # Canonical names must be unique across ALL catalog groups.
         seen: set[str] = set()
         for kind, name, entry in self.catalog.all_entries():
@@ -806,6 +823,29 @@ class Architecture(BaseModel):
             if not entry.tp_stable:
                 return True
         return False
+
+
+def category_engine_stack(arch: Architecture, args: "ProfileArgs",
+                          axes: tuple[str, ...]) -> dict[str, Any] | None:
+    """The one-layer-per-type stack this category's engine runs, or None for the prefix.
+
+    Only for a catalog with ``attention_stack: one_per_type`` and a category
+    measuring the attention axes alone. An explicit ``--num-hidden-layers`` or
+    ``--hf-override`` of the depth or a per-layer schedule keeps the prefix:
+    the user asked for that stack. Host code calls this wherever it needs the
+    stack (engine boot, acquisition identities, ``plan-skew``), so all agree
+    without a running engine.
+    """
+    from profiler.core.stack import ATTENTION_AXES, PER_LAYER_SCHEDULES, one_layer_per_attention_type
+    if arch.attention_stack != "one_per_type" or tuple(axes) != ATTENTION_AXES:
+        return None
+    overrides = args.hf_overrides or {}
+    explicit = set(overrides)
+    if isinstance(overrides.get("text_config"), dict):
+        explicit |= set(overrides["text_config"])
+    if args.num_hidden_layers is not None or explicit & {"num_hidden_layers", *PER_LAYER_SCHEDULES}:
+        return None
+    return one_layer_per_attention_type(args.model_config or {})
 
 
 def load_architecture(path: Path) -> Architecture:

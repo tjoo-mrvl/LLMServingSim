@@ -145,8 +145,13 @@ def capture_catalog_for_skew(catalog, contract):
 
 
 def measurement_fingerprint(scope_contexts=None, *, catalog, attention_lookup_sha256=None,
-                            component_layout_contract=None):
-    """Bind raw timings to effective selectors, normalization and runtime stack."""
+                            component_layout_contract=None, engine_stack=None):
+    """Bind raw timings to effective selectors, normalization and runtime stack.
+
+    ``engine_stack`` is the attention engine's one-layer-per-type stack
+    (``config.category_engine_stack``); absent for a prefix, so other
+    fingerprints are unchanged.
+    """
     from .hooks.capture_scope_contract import normalize_contexts
     if not isinstance(catalog, dict) or not catalog:
         raise ValueError("Skew acquisition requires a nonempty serialized attention catalog")
@@ -157,7 +162,9 @@ def measurement_fingerprint(scope_contexts=None, *, catalog, attention_lookup_sh
                     aggregation='median of per-forward device-active unions, then median across rounds')
     if component_layout_contract is not None:
         identity["component_layout_contract"] = component_layout_contract
-    from .measurement import semantic_identity
+    from .measurement import checked_engine_stack, semantic_identity
+    if engine_stack is not None:
+        identity["engine_stack"] = checked_engine_stack(engine_stack)
     return hashlib.sha256(json.dumps(semantic_identity(identity), sort_keys=True,
                            separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
@@ -228,7 +235,7 @@ def _flush_rows(csv_path: Path, new_rows: list[dict]) -> pd.DataFrame:
 
 
 def _existing_keys(path, layers, rounds, iterations, *, block_size=None, scope_contexts=None,
-                   attention_lookup_sha256=None, component_layout_contract=None):
+                   attention_lookup_sha256=None, component_layout_contract=None, engine_stack=None):
     """A partial kernel set or an under-repeated shot is still unfinished."""
     if not path.exists():
         return set()
@@ -240,7 +247,8 @@ def _existing_keys(path, layers, rounds, iterations, *, block_size=None, scope_c
     expected_protocol = protocol(PROTOCOL, attention_lookup_sha256)
     fingerprint = measurement_fingerprint(scope_contexts, catalog=layers,
                                           attention_lookup_sha256=attention_lookup_sha256,
-                                          component_layout_contract=component_layout_contract)
+                                          component_layout_contract=component_layout_contract,
+                                          engine_stack=engine_stack)
     metadata = _measurement_metadata(path)
     for row in pd.read_csv(path, low_memory=False).fillna("").to_dict("records"):
         key = measurement_shape(row)[4]
@@ -293,9 +301,14 @@ def sample_skew(llm, arch, args, limits, tp, tp_root):
         logical_tp=tp, logical_ep=getattr(limits, 'moe_ep', None), block_size=limits.block_size)
     # Fail before force/resume mutation, initialization or any worker request.
     capture_catalog_for_skew(catalog, component_layout_contract)
+    # Skew rides on the attention engine, so it shares that engine's stack.
+    from .config import category_engine_stack
+    from .stack import ATTENTION_AXES
+    engine_stack = category_engine_stack(arch, args, ATTENTION_AXES)
     fingerprint = measurement_fingerprint(scope_contexts, catalog=catalog,
                                           attention_lookup_sha256=attention_sha,
-                                          component_layout_contract=component_layout_contract)
+                                          component_layout_contract=component_layout_contract,
+                                          engine_stack=engine_stack)
     from serving.core import trace_generator as tg
     table = tg._build_attention_tables_by_layer(tg._read_category_csv(str(attention), None))
     for name in catalog:
@@ -316,7 +329,7 @@ def sample_skew(llm, arch, args, limits, tp, tp_root):
     prior = set() if args.force else _existing_keys(
         out, catalog, args.skew_rounds, args.measurement_iterations, block_size=limits.block_size,
         scope_contexts=scope_contexts, attention_lookup_sha256=attention_sha,
-        component_layout_contract=component_layout_contract)
+        component_layout_contract=component_layout_contract, engine_stack=engine_stack)
     log.info("TP=%d skew: checking reference-cell support before acquisition", tp)
     plan, extra = complete_plan(args, limits, attention, arch, prior,
                                existing_csv=None if args.force else out)
@@ -377,7 +390,9 @@ def sample_skew(llm, arch, args, limits, tp, tp_root):
                 if component_layout_contract is not None:
                     rpc_args += (component_layout_contract,)
                 try:
-                    results = llm.collective_rpc("skew_measure", args=rpc_args)
+                    results = llm.collective_rpc(
+                        "skew_measure", args=rpc_args,
+                        kwargs=None if engine_stack is None else dict(engine_stack=engine_stack))
                 except Exception as exc:
                     if kv_pool.is_out_of_memory(exc):
                         kv_pool.explain_out_of_memory(

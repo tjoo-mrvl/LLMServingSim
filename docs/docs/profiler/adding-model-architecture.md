@@ -173,6 +173,10 @@ key fails at load time rather than silently doing nothing:
   ordinary acquisition. Selection is not permission to bypass runtime checks.
 - `component_layouts:` — optional; declares runtime-selected alternatives to
   the historical block decomposition, with coupled acquisition categories.
+- `attention_stack:` — optional; `one_per_type` boots the attention category's
+  engine (and the skew sweep on it) with one layer per attention type instead
+  of the shortest prefix of the checkpoint's layers. See
+  [one layer per attention type](#one-layer-per-attention-type).
 
 There used to be a second form for a uniform stack, `sequence:`, and it is
 gone. It was this one flattened — its `pre_attn` / `post_attn` were the single
@@ -771,6 +775,39 @@ Nothing else about a multi-layer run changes. vLLM's profiler merges same-class
 siblings under one parent into a single node, and the timing extractor divides
 by *parent invocations x how many times the block sequence emits the layer*, so
 the result is still a per-layer number.
+
+### One layer per attention type
+
+The prefix rule can be expensive for the attention sweep. Beam's first
+full-attention layer is layer 5, so the shortest prefix reaching both attention
+types is layers 0–5: five sliding layers and, because its MLP turns to MoE at
+layer 3, three MoE layers that every attention shot runs without measuring. A
+catalog can declare
+
+```yaml
+attention_stack: one_per_type
+```
+
+The attention category's engine, and the skew sweep that runs on it, then holds
+one layer of each attention type, in order of first appearance, each with a
+dense MLP when the model has dense layers. For Beam that is
+`[sliding_attention, full_attention]`, both with its dense MLP. Other categories
+keep their prefixes. Because this engine is not a prefix of the checkpoint:
+
+- the checkpoint must declare `layer_types` and `mlp_layer_types` for every
+  layer, with no sparse-attention layers, or the profiler stops with an error;
+- `--num-hidden-layers`, or an `--hf-override` of the depth or a per-layer
+  schedule, keeps the prefix and logs a warning;
+- the stack is part of the attention and skew acquisition identities, and the
+  worker checks it against the model it built, so a table measured on the
+  prefix engine is never resumed on this one;
+- this engine never describes the bundle in `meta.yaml` (`engine_effective`,
+  `engine_resolved`).
+
+When the attention types share classes, pair it with
+[layer-typed entries](#layer-typed-entries). On an A10G with a reduced Beam, both
+attention kernels measured the same on the two-layer engine as on the six-layer
+prefix (median ratio 1.000), and the sweep ran 1.6–1.9× faster.
 
 
 ## MoE-specific YAML

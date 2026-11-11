@@ -31,7 +31,9 @@ from profiler.core.categories import (
     _entry_dict,
     categories_for,
 )
-from profiler.core.config import Architecture, ProfileArgs, declares_moe, load_architecture
+from profiler.core.config import (
+    Architecture, ProfileArgs, category_engine_stack, declares_moe, load_architecture,
+)
 from profiler.core.engine import (
     probe_limits,
     resolve_attention_max_kv,
@@ -146,6 +148,14 @@ def _component_layout_context(llm, category, arch, scope_contexts, args=None, tp
     return architecture, choices, probes, runtime
 
 
+def _stack_key(stack):
+    """A one-per-type engine stack as a hashable key; None for a prefix engine."""
+    if stack is None:
+        return None
+    return tuple((name, tuple(value) if isinstance(value, list) else value)
+                 for name, value in sorted(stack.items()))
+
+
 def _fire_one_category(
     llm,
     category: Category,
@@ -204,10 +214,14 @@ def _fire_one_category(
     attention_semantic = (lookup_contract.acquire(llm, args.model_config,
                           arch.model_dump(exclude_none=True), tp) if category.name == 'attention' else None)
     attention_sha = lookup_contract.digest(attention_semantic) if attention_semantic is not None else None
+    # The engine this category runs on, when the catalog asks for one layer per
+    # attention type; the worker checks it against the model it built.
+    engine_stack = None if profile is not None else category_engine_stack(arch, args, category.stack_axes)
     identity = layerwise_identity(capture_catalog, args.measurement_iterations,
         scope_contexts=scope_contexts, component_layout_sha256=layout_sha256,
         attention_lookup_sha256=attention_sha, runtime_sha256=runtime_sha256,
-        native_profile_sha256=native_scope_token(native_scope) if native_scope is not None else None)
+        native_profile_sha256=native_scope_token(native_scope) if native_scope is not None else None,
+        engine_stack=engine_stack)
     measurement = measurement_token(identity)
     from .sampling import resolve_sampling, record_category
     from .bundle_metadata import read_bundle
@@ -298,6 +312,7 @@ def _fire_one_category(
             try:
                 raw = llm.collective_rpc(
                     "fire", args=rpc_args,
+                    kwargs=None if engine_stack is None else dict(engine_stack=engine_stack),
                 )
             except Exception as exc:
                 if kv_pool.is_out_of_memory(exc):
@@ -432,46 +447,68 @@ def run_full(
         # The drafter gets its own engine at the end of this TP instead.
         main_args = dataclasses.replace(args, profile_mtp=False)
 
-        # Group the categories by how deep a stack they actually need. Every
-        # layer costs the profiler its whole op count on every shot, and the
-        # tree merges same-class siblings -- so a second layer of a type
-        # already present adds no information, only time. DeepSeek-V3.2 needs
-        # 4 layers for its MLP axis and 1 for attention, and the attention
-        # sweep is the expensive one.
+        # Group the categories by the engine they need. Every layer costs the
+        # profiler its whole op count on every shot, and the tree merges
+        # same-class siblings -- so a second layer of a type already present
+        # adds no information, only time. DeepSeek-V3.2 needs 4 layers for its
+        # MLP axis and 1 for attention, and the attention sweep is the
+        # expensive one. A catalog may ask for one layer per attention type
+        # (attention_stack) instead of a prefix: a different engine, even at a
+        # depth some prefix shares.
         wanted = categories_for(arch, tp)
-        by_depth: dict[int, list] = {}
+        engines: dict[tuple, list] = {}
+        stacks: dict[tuple, dict | None] = {}
         for category in wanted:
             if category.name == "mtp":
                 continue  # second pass, with the drafter built
-            depth = minimal_layer_count_for(
-                args.model_config or {}, profile.stack_axes(category) if profile else category.stack_axes)
-            by_depth.setdefault(depth, []).append(category)
-        # Deepest first: its engine also answers probe_limits for the meta and
-        # for `--attention-max-kv`, which has to describe the stack the
-        # simulator will run rather than a shrunk one.
-        depths = sorted(by_depth, reverse=True)
-        if len(depths) > 1:
+            axes = profile.stack_axes(category) if profile else category.stack_axes
+            stack = None if profile else category_engine_stack(arch, main_args, axes)
+            depth = (stack["num_hidden_layers"] if stack is not None
+                     else minimal_layer_count_for(args.model_config or {}, axes))
+            key = (depth, _stack_key(stack))
+            engines.setdefault(key, []).append(category)
+            stacks[key] = stack
+        if (arch.attention_stack is not None and profile is None
+                and all(stack is None for stack in stacks.values())):
+            log.warning("TP=%d: the catalog's attention_stack is not used; --num-hidden-layers "
+                        "or an --hf-override of the depth or a per-layer schedule sets the stack", tp)
+        # Prefix engines first, deepest first: the first also answers
+        # probe_limits for the meta and for `--attention-max-kv`, which has to
+        # describe the stack the simulator will run rather than a shrunk or
+        # reordered one.
+        order = sorted(engines, key=lambda key: (key[1] is not None, -key[0]))
+        if len(order) > 1:
             log.info(
                 "TP=%d: %s", tp, "; ".join(
-                    f"{d} layer(s) for " + "/".join(c.label for c in by_depth[d])
-                    for d in depths))
+                    f"{depth} layer(s){' one per attention type' if stack_key else ''} for "
+                    + "/".join(c.label for c in engines[(depth, stack_key)])
+                    for depth, stack_key in order))
 
         tp_root = variant_root / f"tp{tp}"
         tp_root.mkdir(parents=True, exist_ok=True)
 
-        for depth in depths:
-            axes = profile.stack_axes(by_depth[depth][0]) if profile else by_depth[depth][0].stack_axes
+        for index, key in enumerate(order):
+            depth, stack, categories = key[0], stacks[key], engines[key]
+            axes = profile.stack_axes(categories[0]) if profile else categories[0].stack_axes
             stage = (f"TP={tp}  booting vLLM engine"
-                     + (f" ({depth} layer(s))" if len(depths) > 1 else ""))
+                     + (f" ({depth} layer(s){', one per attention type' if stack else ''})"
+                        if len(order) > 1 else ""))
             with log.stage(stage):
-                llm, engine_kwargs, tmpdir = spin_up(main_args, tp, axes, native_profile=profile)
+                llm, engine_kwargs, tmpdir = spin_up(main_args, tp, axes, native_profile=profile,
+                                                     stack=stack)
                 limits = probe_limits(llm, main_args)
-            if depth == depths[0]:
-                # The deepest engine is the one whose shapes describe the stack
-                # the simulator will run, so it is the one the meta records and
-                # the one --attention-max-kv resolves against.
-                last_engine_kwargs = engine_kwargs
-                limits_by_tp[tp] = limits
+            if index == 0:
+                # The deepest prefix engine is the one whose shapes describe
+                # the stack the simulator will run, so it is the one the meta
+                # records and the one --attention-max-kv resolves against
+                # (every engine has the same context). A one-per-type engine
+                # never describes the bundle.
+                if stack is None:
+                    last_engine_kwargs = engine_kwargs
+                    limits_by_tp[tp] = limits
+                else:
+                    log.info("TP=%d: no prefix engine at this degree; the meta keeps its "
+                             "recorded engine limits", tp)
                 args = dataclasses.replace(
                     args,
                     attention_max_kv=resolve_attention_max_kv(args, limits),
@@ -495,7 +532,7 @@ def run_full(
                      if limits.num_experts else ""),
                 )
 
-            if profile is None and any(c.name == "attention" for c in by_depth[depth]):
+            if profile is None and any(c.name == "attention" for c in categories):
                 # Attention and the skew sweep that rides on it are the shots
                 # that carry history, and their temporaries need the memory the
                 # plan's own KV never uses. The planning limits stay this
@@ -505,12 +542,12 @@ def run_full(
                 llm, tmpdir = kv_pool.pin_kv_pool(
                     llm, tmpdir, args, limits,
                     lambda overrides: spin_up(main_args, tp, axes, native_profile=profile,
-                                              engine_overrides=overrides),
+                                              engine_overrides=overrides, stack=stack),
                     f"TP={tp}")
 
             try:
                 if not args.only_skew:
-                    for category in by_depth[depth]:
+                    for category in categories:
                         if _fire_one_category(
                             llm, category, arch, args, limits, tp, tp_root,
                         ):
@@ -522,7 +559,7 @@ def run_full(
                 # the engine that measured attention -- same shrink, same
                 # limits, same feasibility bounds.
                 if not args.skip_skew and any(
-                        c.name == "attention" for c in by_depth[depth]):
+                        c.name == "attention" for c in categories):
                     from profiler.core.skew import sample_skew
                     if sample_skew(llm, arch, args, limits, tp, tp_root) is not None:
                         skew_measured = True
@@ -646,12 +683,15 @@ def run_slice(
     # runs, and each extra layer costs the profiler its whole op count on every
     # shot. DeepSeek-V3.2 and GLM-5 go from 4 layers to 1 here.
     axes = profile.stack_axes(category) if profile else category.stack_axes
-    depth = minimal_layer_count_for(args.model_config or {}, axes)
+    stack = None if profile else category_engine_stack(arch, args, axes)
+    depth = (stack["num_hidden_layers"] if stack is not None
+             else minimal_layer_count_for(args.model_config or {}, axes))
     tp_root = variant_root / f"tp{tp}"
     tp_root.mkdir(parents=True, exist_ok=True)
 
-    with log.stage(f"TP={tp}  booting vLLM engine ({depth} layer(s))"):
-        llm, engine_kwargs, tmpdir = spin_up(args, tp, axes, native_profile=profile)
+    with log.stage(f"TP={tp}  booting vLLM engine ({depth} layer(s)"
+                   f"{', one per attention type' if stack else ''})"):
+        llm, engine_kwargs, tmpdir = spin_up(args, tp, axes, native_profile=profile, stack=stack)
         limits = probe_limits(llm, args)
         args = dataclasses.replace(
             args, attention_max_kv=resolve_attention_max_kv(args, limits),
@@ -661,7 +701,8 @@ def run_slice(
         # the plan's own KV never uses.
         llm, tmpdir = kv_pool.pin_kv_pool(
             llm, tmpdir, args, limits,
-            lambda overrides: spin_up(args, tp, axes, native_profile=profile, engine_overrides=overrides),
+            lambda overrides: spin_up(args, tp, axes, native_profile=profile,
+                                      engine_overrides=overrides, stack=stack),
             f"TP={tp}")
     try:
         acquired = _fire_one_category(llm, category, arch, args, limits, tp, tp_root)
@@ -675,11 +716,12 @@ def run_slice(
 
     # What this refresh is entitled to rewrite. ``engine_effective`` and
     # ``engine_resolved`` describe the deepest main engine; this one booted a
-    # stack shrunk to its own category's axes, and with ``--profile-mtp`` it
-    # booted the drafter alongside -- a different model either way. And only a
-    # run that swept attention knows which axes the grid covers.
+    # stack shrunk to its own category's axes (or one layer per attention
+    # type), and with ``--profile-mtp`` it booted the drafter alongside -- a
+    # different model either way. And only a run that swept attention knows
+    # which axes the grid covers.
     deepest = minimal_layer_count_for(args.model_config or {}, ALL_AXES)
-    records_engine = not args.profile_mtp and depth == deepest
+    records_engine = not args.profile_mtp and stack is None and depth == deepest
     persist_meta(
         args, arch_path,
         engine_kwargs if records_engine else None,
@@ -698,7 +740,8 @@ def run_slice(
             "meta: keeping the recorded engine_effective/engine_resolved -- "
             "this refresh booted %d layer(s)%s, not the %d-layer main engine "
             "the file describes",
-            depth, " with the drafter" if args.profile_mtp else "", deepest,
+            depth, (" with the drafter" if args.profile_mtp
+                    else ", one per attention type" if stack else ""), deepest,
         )
 
     log.done(variant_root)
