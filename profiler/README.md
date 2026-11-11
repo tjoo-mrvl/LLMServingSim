@@ -135,7 +135,7 @@ not run profiling, replace CSVs or certify eager timings as graph timings.
 | **precision / naming** | `--dtype`, `--kv-cache-dtype`, `--variant` |
 | **engine limits** | `--max-num-batched-tokens`, `--max-num-seqs`, `--block-size`, `--gpu-memory-utilization`, `--max-model-len` |
 | **model shape** | `--num-hidden-layers`, `--hf-override KEY=VALUE` (repeatable) |
-| **MoE parallelism** | Native DP1 components by default; `--dp` selects target degrees with EP=TP*DP; optional `--ep` filters those targets; `--moe-rounds` controls repetitions and `--moe-grid-factor` (default `2`) spaces all three expert axes |
+| **MoE parallelism** | Native DP1 components by default; `--dp` selects target degrees with EP=TP*DP; optional `--ep` filters those targets; `--moe-rounds` controls repetitions and `--moe-grid-factor` (default `2`) spaces all three expert axes; `--moe-backend` (`MOE_BACKEND`) is vLLM's expert-kernel flag for every engine and target, unset = vLLM's choice |
 | **drafter (MTP)** | `--profile-mtp` (a flag — the engine boots at N=1 so the CSV holds one pass) |
 | **sampling policy** | `--grid-factor` (default `2`), `--cudagraph` (target serving JSON; acquisition stays eager) |
 | **attention grid** | `--attention-max-kv`, `--attention-chunk-factor`, `--attention-kv-factor`, `--attention-n-factor`, `--attention-decode-q-lens` |

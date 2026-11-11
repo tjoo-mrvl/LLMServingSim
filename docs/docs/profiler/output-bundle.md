@@ -711,7 +711,9 @@ eager measurements. New acquisition does not capture isolated CUDA graphs.
 Historical tables retain their recorded modes. Global expert count and top-k are preserved.
 Modular DP1 records only `gate_routing` and `experts`, with verified identity preparation
 and aliased no-op finalization in `contract.local_execution`; no synthetic copy
-or zero-latency row is stored. Target-specific backend selection is retained.
+or zero-latency row is stored. Target-specific backend selection is retained;
+a non-auto `--moe-backend` is part of the contract, as
+`expert_region.moe_backend_configured`.
 The separate live TP1/DP1/EP1 contract records `gate_routing`, `experts` and
 `wrapper`. It preserves native processed weights, backend and expert prepare/finalize
 work; the wrapper retains shared experts, latent transforms and combination work
@@ -1002,6 +1004,9 @@ passed. Their absence means vLLM's defaults were used, not that a particular
 dtype was resolved. A quantized model can record `dtype: bfloat16` while keeping
 FP8 weights. Check these arguments, the source config and any recorded runtime
 facts together; `variant` alone does not encode every effective dtype.
+An explicit `--moe-backend` is retained the same way, as `moe_backend`. Native
+MoE tables also record a non-auto value in their contracts; see
+[Native MoE components → Choosing the expert kernel](./native-moe-components#choosing-the-expert-kernel).
 
 ### `engine_resolved`
 

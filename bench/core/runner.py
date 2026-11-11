@@ -92,6 +92,12 @@ def _positive_int(value: str) -> int:
     return result
 
 
+def _moe_backend(value: str) -> str:
+    """vLLM's own spelling of ``--moe-backend`` (lower case, ``_`` for ``-``);
+    vLLM checks the value against its version's list when the engine boots."""
+    return value.lower().replace("-", "_")
+
+
 def register_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--model", required=True,
                    help="HF model id passed verbatim to vllm.AsyncLLM.")
@@ -146,6 +152,10 @@ def register_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--kv-cache-dtype", default="auto",
                    dest="kv_cache_dtype",
                    help="vLLM kv_cache_dtype.")
+    p.add_argument("--moe-backend", default="auto", dest="moe_backend",
+                   type=_moe_backend,
+                   help="vLLM moe_backend: the MoE expert kernel, e.g. 'triton'. "
+                        "'auto' (default) lets vLLM choose. Recorded in meta.json.")
     p.add_argument("--kv-cache-memory-bytes", type=_positive_int, default=None,
                    help="Explicit per-GPU KV cache budget. Use for capacity-matched "
                         "controls; verify kv_cache.capacity.per_engine in meta.json. "
@@ -389,6 +399,7 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
         max_model_len=args.max_model_len,
         dtype=args.dtype,
         kv_cache_dtype=args.kv_cache_dtype,
+        moe_backend=args.moe_backend,
         kv_cache_memory_bytes=args.kv_cache_memory_bytes,
         seed=args.seed,
         load_format=args.load_format,
@@ -760,6 +771,9 @@ def _engine_kwargs_for_meta(engine_args) -> dict:
         "enable_expert_parallel", "max_num_seqs", "max_num_batched_tokens",
         "disable_custom_all_reduce",
         "max_model_len", "dtype", "kv_cache_dtype", "kv_cache_memory_bytes", "seed", "load_format",
+        # Recorded because it picks the MoE expert kernel the run executes,
+        # which the profiled MoE tables must match.
+        "moe_backend",
         # Recorded for the same reason load_format is: a run booted from a
         # tokenizer-less config directory should never be mistaken for one
         # booted from the real checkpoint.

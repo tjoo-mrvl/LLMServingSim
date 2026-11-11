@@ -9,6 +9,8 @@ from enum import Enum
 
 import torch
 
+from .moe_expert_region import configured_backend
+
 
 def _layout(value):
     """Stable numerical policy and tensor layouts, without random dummy values."""
@@ -129,7 +131,8 @@ class LiveExpertRegion:
                 'swiglu_limit','swiglu_alpha','swiglu_beta')
                 if hasattr(cfg,name)},
             weight_layout='live_processed_native',
-            excluded=['gate_projection', 'collectives', 'shared_experts', 'wrapper', 'cpu_time'])
+            excluded=['gate_projection', 'collectives', 'shared_experts', 'wrapper', 'cpu_time'],
+            **configured_backend(cfg))
         self.weight_storages = tensor_storages(_tensors(
             (self.w13,self.w2,self.experts.quant_config)))
         self.weight_bytes = sum(self.weight_storages.values())

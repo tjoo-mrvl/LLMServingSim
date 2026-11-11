@@ -163,6 +163,7 @@ Run options (also available through `python -m bench run --help`):
 | `--max-model-len` | model max | vLLM `max_model_len` |
 | `--dtype` | `bfloat16` | note: not inferred from the model config, unlike `python -m serving` |
 | `--kv-cache-dtype` | `auto` | vLLM `kv_cache_dtype` |
+| `--moe-backend` | `auto` | vLLM `moe_backend`, the MoE expert kernel (`MOE_BACKEND` in `bench.sh`); recorded in `engine_kwargs` |
 | `--kv-cache-memory-bytes` | unset | Positive per-GPU KV cache budget; otherwise vLLM profiles available memory automatically |
 | `--seed` | `42` | sampling seed |
 | `--load-format` | `auto` | vLLM weight loader; `dummy` is for controlled diagnostics, not automatically equivalent ground truth |
@@ -205,9 +206,10 @@ the harness needs no `return_token_ids` flag and sees nothing different.
 
 It takes **vLLM's `serve` flags unchanged** (`--model` or a positional model,
 `--tensor-parallel-size`, `--enable-expert-parallel`, `--max-num-batched-tokens`,
-`--max-num-seqs`, `--reasoning-parser`, `--served-model-name`, `--host`, `--port`
-...), plus the bench flags below. Its defaults match `bench run` (`--seed 42`,
-`--dtype bfloat16`). Pass the limits explicitly: vLLM's own server defaults
+`--max-num-seqs`, `--moe-backend`, `--reasoning-parser`, `--served-model-name`,
+`--host`, `--port` ...), plus the bench flags below. Its defaults match `bench run`
+(`--seed 42`, `--dtype bfloat16`), and its `engine_kwargs` records the same fields,
+including `moe_backend`. Pass the limits explicitly: vLLM's own server defaults
 differ from `bench run`'s.
 
 ```bash

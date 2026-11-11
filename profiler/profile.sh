@@ -51,6 +51,9 @@ HARDWARE="RTXPRO6000"
 # KV_CACHE_DTYPE defaults to vLLM's "auto" and may be promoted by the config.
 # DTYPE="bfloat16"                 # explicit vLLM engine dtype override
 # KV_CACHE_DTYPE="fp8"             # explicit vLLM KV cache dtype override
+# MOE_BACKEND selects vLLM's MoE expert kernel (its --moe-backend); unset lets
+# vLLM choose. Every engine boots with it, and each MoE table records it.
+# MOE_BACKEND="triton"            # vLLM's --moe-backend
 # MAX_NUM_BATCHED_TOKENS=2048     # vLLM's --max-num-batched-tokens
 # MAX_NUM_SEQS=256                # vLLM's --max-num-seqs
 # BLOCK_SIZE and GPU_MEMORY_UTILIZATION mirror the simulator's --block-size
@@ -212,6 +215,7 @@ cmd=(python3 -m profiler profile "$MODEL" --hardware "$HARDWARE")
 [[ -n "${TP_DEGREES:-}" ]]             && cmd+=(--tp "$TP_DEGREES")
 [[ -n "${DTYPE:-}" ]]                  && cmd+=(--dtype "$DTYPE")
 [[ -n "${KV_CACHE_DTYPE:-}" ]]         && cmd+=(--kv-cache-dtype "$KV_CACHE_DTYPE")
+[[ -n "${MOE_BACKEND:-}" ]]            && cmd+=(--moe-backend "$MOE_BACKEND")
 [[ -n "${MAX_NUM_BATCHED_TOKENS:-}" ]] && cmd+=(--max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS")
 [[ -n "${MAX_NUM_SEQS:-}" ]]           && cmd+=(--max-num-seqs "$MAX_NUM_SEQS")
 [[ -n "${BLOCK_SIZE:-}" ]]             && cmd+=(--block-size "$BLOCK_SIZE")

@@ -861,9 +861,9 @@ class ProfileArgs:
             directory. If omitted at the CLI, auto-derived from
             checkpoint precision and explicit activation/KV dtype choices.
             HF precision or nested text-config overrides need an explicit label.
-        dtype / kv_cache_dtype / max_num_batched_tokens / max_num_seqs:
+        dtype / kv_cache_dtype / moe_backend / max_num_batched_tokens / max_num_seqs:
             Common vLLM engine kwargs. None means "use defaults"
-            (HOST_ENGINE_DEFAULTS for max_*, vLLM default for dtype).
+            (HOST_ENGINE_DEFAULTS for max_*, vLLM default for the others).
         attention_max_kv: Cap for the attention and skew grids' KV axes.
             Each grid retains its own starting point and factor. ``None`` means
             the model's own context, and ``runner`` resolves it against the
@@ -904,6 +904,13 @@ class ProfileArgs:
     # Engine kwargs (optional overrides)
     dtype: str | None = None
     kv_cache_dtype: str | None = None
+    moe_backend: str | None = None
+    """vLLM's own ``--moe-backend`` (``KernelConfig.moe_backend``), the MoE
+    expert kernel. None leaves vLLM's automatic choice. Every engine boots with
+    it, and vLLM copies it into each MoE layer's ``FusedMoEConfig``, the config
+    the native MoE measurement resolves every target from -- so the per-GPU
+    kernel selection reads it too. Not part of the variant name: it changes
+    only the MoE tables, whose contracts record a non-auto value."""
     max_num_batched_tokens: int | None = None
     max_num_seqs: int | None = None
     block_size: int | None = None

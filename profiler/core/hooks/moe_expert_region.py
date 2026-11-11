@@ -12,6 +12,20 @@ timed call.
 from dataclasses import asdict
 
 
+def configured_backend(config):
+    """The requested ``--moe-backend``, as a contract field.
+
+    vLLM copies ``kernel_config.moe_backend`` into each MoE layer's
+    ``FusedMoEConfig``; a target config resolved from that layer's keeps it,
+    and vLLM's per-format oracles select the expert kernel from it. A non-auto
+    request is part of the table's identity, so a table measured with another
+    requested backend is never resumed or mixed. ``auto``, vLLM's default,
+    adds nothing: contracts acquired without the flag keep their identity.
+    """
+    backend = config.moe_backend
+    return {} if backend == "auto" else dict(moe_backend_configured=backend)
+
+
 class NativeExpertRegion:
     def __init__(self, config, weights, fmt):
         import vllm
@@ -62,7 +76,8 @@ class NativeExpertRegion:
             hidden_dim=config.hidden_dim, intermediate_size=inter,
             activation=str(config.activation), input_dtype=str(config.in_dtype),
             weight_dtype=str(w13.dtype), workspace="native_shared_manager",
-            excluded=["gate_routing", "collectives", "prepare_finalize", "shared_experts", "cpu_time"])
+            excluded=["gate_routing", "collectives", "prepare_finalize", "shared_experts", "cpu_time"],
+            **configured_backend(config))
         self.contract.update(fmt.contract(weights, backend, selection, self.experts))
 
     def bind(self, hidden, ids, weights, *, output_alias=None):

@@ -44,6 +44,8 @@ MAX_NUM_BATCHED_TOKENS="${MAX_NUM_BATCHED_TOKENS:-2048}"
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-}"   # blank => use the model default
 DTYPE="${DTYPE:-bfloat16}"
 KV_CACHE_DTYPE="${KV_CACHE_DTYPE:-auto}"
+# vLLM's MoE expert kernel (--moe-backend, e.g. triton); "auto" lets vLLM choose.
+MOE_BACKEND="${MOE_BACKEND:-auto}"
 SEED="${SEED:-42}"
 # vLLM load_format. "dummy" initializes weights randomly instead of reading a
 # checkpoint. Use it for controlled diagnostics, not automatically equivalent
@@ -93,6 +95,7 @@ cmd=(python3 -m bench run
     --max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS"
     --dtype "$DTYPE"
     --kv-cache-dtype "$KV_CACHE_DTYPE"
+    --moe-backend "$MOE_BACKEND"
     --seed "$SEED"
     --load-format "$LOAD_FORMAT"
     --tick-seconds "$TICK_SECONDS"

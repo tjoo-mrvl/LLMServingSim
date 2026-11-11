@@ -140,6 +140,13 @@ def _parse_cudagraph(value: str) -> dict:
     return options
 
 
+def _moe_backend(value: str) -> str:
+    """vLLM's own spelling of ``--moe-backend`` (its CLI and ``KernelConfig``
+    both lower-case it and turn ``-`` into ``_``). The value list is left to
+    vLLM, which checks it when the engine boots: it differs between versions."""
+    return value.lower().replace("-", "_")
+
+
 def _add_common_flags(p: argparse.ArgumentParser) -> None:
     """Flags registered by profile, slice, coverage and plan-skew."""
     p.add_argument(
@@ -170,6 +177,14 @@ def _add_common_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--kv-cache-dtype", default=None,
                    help="Override the KV cache dtype with a vLLM-supported "
                         "value. Default: auto.")
+    p.add_argument("--moe-backend", default=None, dest="moe_backend",
+                   type=_moe_backend,
+                   help="vLLM's own --moe-backend: the MoE expert kernel, e.g. "
+                        "'triton'. Default: unset, so vLLM chooses. Every engine "
+                        "boots with it, and the native MoE measurement selects "
+                        "each target's kernel with it. A non-auto value is "
+                        "recorded in each MoE table's contract, so a table "
+                        "measured with another backend is never resumed.")
     p.add_argument("--max-num-batched-tokens", type=int, default=None,
                    dest="max_num_batched_tokens",
                    help="Per-step token budget. Matches vLLM's own "
@@ -553,6 +568,7 @@ def _build_profile_args(
         variant=ns.variant,
         dtype=ns.dtype,
         kv_cache_dtype=ns.kv_cache_dtype,
+        moe_backend=ns.moe_backend,
         max_num_batched_tokens=ns.max_num_batched_tokens,
         max_num_seqs=ns.max_num_seqs,
         block_size=getattr(ns, "block_size", None),

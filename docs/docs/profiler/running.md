@@ -230,8 +230,14 @@ processes for one deployment
 [native components](./native-moe-components#acquire-a-deployment-matched-table).
 In either shell template, `DP_DEGREES="1,2"` selects local and DP+EP targets,
 `EP_DEGREES` forwards `--ep`, and `MOE_ROUNDS` controls repeated contexts.
+`profile.sh`'s `MOE_BACKEND` (`--moe-backend`) is vLLM's own expert-kernel flag,
+such as `triton`. Every engine boots with it, each target's kernel is selected
+with it, and a non-auto value is part of each MoE table's contract, so a table
+measured with another backend is never resumed; unset, vLLM chooses
+([Choosing the expert kernel](./native-moe-components#choosing-the-expert-kernel)).
 For a mixed dense/MoE `profile-all.sh` job list, put explicit `--dp`/`--ep`
-in each MoE job's extra arguments, not global variables that also reach dense jobs.
+(and any `--moe-backend`) in each MoE job's extra arguments, not global variables
+that also reach dense jobs.
 Modular DP1 omits verified no-op prepare/finalize and DP collectives;
 TP>1 still means full EP, not tensor-sharded experts.
 The live local adapter requires TP1/DP1/EP1 and retains native quantized or shared
@@ -715,6 +721,7 @@ flags for any non-empty value, including `0`; unset them to disable.
 | `--variant` | checkpoint label plus explicit activation/KV suffixes; see naming limits | `VARIANT` |
 | `--dtype` | unset; vLLM resolves the checkpoint dtype | `DTYPE` |
 | `--kv-cache-dtype` | `auto` | `KV_CACHE_DTYPE` |
+| `--moe-backend` | unset; vLLM chooses the MoE expert kernel | `MOE_BACKEND` |
 | `--max-num-batched-tokens` | `2048` | `MAX_NUM_BATCHED_TOKENS` |
 | `--max-num-seqs` | `256` | `MAX_NUM_SEQS` |
 | `--block-size` | unset; vLLM resolves the backend's block size | `BLOCK_SIZE` |
@@ -1156,7 +1163,8 @@ Never place two processes on one GPU: they disturb each other's timings, and
 each point is timed once and published as measured. `DP` defaults to 1, and `EP`,
 if set, must equal TP × DP. `OUT_ROOT`, `MOE_ROUNDS` and `MOE_GRID_FACTOR`
 forward the matching flags; arguments after the script name reach every slice
-unchanged, so engine limits such as `--max-num-batched-tokens` go there.
+unchanged, so engine limits such as `--max-num-batched-tokens` and an expert
+kernel such as `--moe-backend triton` go there.
 Per-process logs land in `LOG_DIR` (default `outputs/profile-moe-ranks/`), and
 the log that finished last ends with the rank cross-check. Ordinary categories
 are not measured; run `profile.sh` for those.

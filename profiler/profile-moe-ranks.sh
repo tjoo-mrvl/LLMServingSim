@@ -18,8 +18,8 @@
 # other's timings, and every point is published as measured.
 #
 # Arguments after the script name are passed to every slice unchanged, e.g.
-# --max-num-batched-tokens 4096 or --variant <label>. Ordinary categories are
-# untouched; profile.sh measures those.
+# --max-num-batched-tokens 4096, --moe-backend triton or --variant <label>.
+# Ordinary categories are untouched; profile.sh measures those.
 #
 # Output: <OUT_ROOT>/<HARDWARE>/<MODEL>/<variant>/tp<TP>/moe_components/
 # Logs:   <LOG_DIR>/moe-rank<ranks>.log, one per process.

@@ -128,6 +128,31 @@ startup fails. The internal acquisition caller can raise the cap; context limits
 are never reduced to fit it. Actual component-engine settings are observations
 in that MoE contract, not replacement cache facts for ordinary profiling or serving.
 
+## Choosing the expert kernel
+
+vLLM picks each MoE layer's expert kernel unless its `--moe-backend` flag names
+one, such as `triton`. The profiler's `--moe-backend` (`MOE_BACKEND` in
+`profile.sh`) is that flag, passed to every engine the profiler boots, including
+the component engine. vLLM copies it into each MoE layer's `FusedMoEConfig`, and
+every target is resolved from that config. The modular path's kernel selection
+for a target therefore reads it, and the live path times the engine's own
+kernel, which was selected with it. Omitting it keeps vLLM's automatic choice.
+The values are vLLM's and differ between versions. One that vLLM does not
+support for the experts' format or the GPU fails when the engine starts, and
+one it cannot use for a target fails before that target is measured.
+
+A value other than `auto` is recorded in the contract as
+`expert_region.moe_backend_configured`, beside the backend vLLM selected
+(`expert_region.backend`). It is part of the table's identity, so a table
+measured with another requested backend is never resumed or mixed: remeasure with
+a different backend under a new `--out-root`. Without the flag nothing is
+recorded, and contracts acquired without it keep their identity. The variant
+folder name does not change. `profile-moe-ranks.sh` passes it on like any other
+slice flag, as in `./profiler/profile-moe-ranks.sh --moe-backend triton`.
+`bench run --moe-backend` and `bench serve` record a benchmark's value under
+`engine_kwargs` in `meta.json`, and `bench validate` warns when the benchmark's
+expert class differs from the table's.
+
 ## Memory preflight
 
 Expert measurements rotate several independent copies of the rank's expert weights

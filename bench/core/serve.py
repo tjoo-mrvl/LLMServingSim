@@ -9,10 +9,10 @@ served through vLLM's own API server code, with a :class:`CallRecorder` on the
 one method every handler ends in.
 
 It takes vLLM's ``serve`` flags unchanged (``--model``, ``--tensor-parallel-size``,
-``--max-num-batched-tokens``, ``--reasoning-parser``, ``--served-model-name``,
-``--port`` ...) and adds the bench flags below. Defaults match ``bench run``:
-``--seed 42`` and ``--dtype bfloat16``. Stop it with Ctrl-C or SIGTERM: vLLM drains
-the engine, then the files are written.
+``--max-num-batched-tokens``, ``--moe-backend``, ``--reasoning-parser``,
+``--served-model-name``, ``--port`` ...) and adds the bench flags below. Defaults
+match ``bench run``: ``--seed 42`` and ``--dtype bfloat16``. Stop it with Ctrl-C
+or SIGTERM: vLLM drains the engine, then the files are written.
 
 Output directory::
 

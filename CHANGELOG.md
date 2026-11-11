@@ -215,6 +215,25 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   no regression clock moves. See
   [Model config → Per-layer stack fields](https://llmservingsim.ai/docs/reference/model-config#per-layer-stack-fields).
 
+- `--moe-backend` picks vLLM's MoE expert kernel in the profiler and `bench run`,
+  as vLLM's own flag does; Beam's vLLM recipe sets `triton`. The profiler boots
+  every engine with it, the native MoE engine included, and selects each
+  target's per-GPU kernel with it: vLLM copies the setting into each MoE layer's
+  config, from which every target is resolved. A value other than `auto` is
+  recorded in each MoE table's contract as `expert_region.moe_backend_configured`
+  and is part of its identity, so a table measured with another backend is never
+  resumed or mixed. Without the flag nothing is recorded, so existing contracts
+  and their resumes are unchanged, and the variant folder name never changes.
+  `profile.sh` and `bench.sh` forward `MOE_BACKEND`; `bench run` and `bench serve`
+  (which already took vLLM's flag) record it in `engine_kwargs`. Checked on an
+  A10G with a reduced DeepSeek-R1: without the flag, a slice resumes a table
+  measured before this change with nothing to re-measure; with `triton` it is
+  refused on that table, and a fresh table records `triton` on vLLM 0.31 and
+  0.33, with timings within 1.2% of the automatic choice's, since both run Triton
+  experts there. `bench run --moe-backend triton` records it and runs
+  `TritonExperts`. See
+  [Native MoE components → Choosing the expert kernel](https://llmservingsim.ai/docs/profiler/native-moe-components#choosing-the-expert-kernel).
+
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch
   reserve that grows with the row count must fit, and a point that does not now

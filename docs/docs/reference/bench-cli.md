@@ -104,6 +104,7 @@ comparison is not apples-to-apples.
 | `--max-model-len` | int | `None` | vLLM `max_model_len`. `None` uses the model's own maximum |
 | `--dtype` | string | `bfloat16` | Model dtype |
 | `--kv-cache-dtype` | string | `auto` | vLLM `kv_cache_dtype` |
+| `--moe-backend` | string | `auto` | vLLM `moe_backend`, the MoE expert kernel, such as `triton`; `auto` lets vLLM choose. vLLM checks the value when the engine boots. Recorded under `engine_kwargs` in `meta.json`; match it to the profiled MoE tables, which record a non-auto value in their contracts |
 | `--kv-cache-memory-bytes` | int | `None` | Explicit per-GPU KV cache budget for capacity-matched controls. `None` retains automatic memory profiling. Verify complete `kv_cache.capacity.per_engine` observations; equal utilization does not guarantee equal blocks, and a DP client scalar can be an aggregate |
 | `--seed` | int | `42` | Sampling seed |
 | `--load-format` | string | `auto` | vLLM `load_format`. `dummy` skips checkpoint reads and initializes random weights. For dense models, fixed-input/fixed-output-length replay makes this useful for controlled performance diagnostics, not automatically interchangeable end-to-end truth. Verify the resolved backend and KV block count on every boot. MoE routing can depend on real weights and activations, so dummy weights need a separate routing control. The load format is recorded in `meta.json` |
@@ -307,9 +308,11 @@ written.
 
 `bench serve` takes **vLLM's `serve` flags unchanged** (it builds on vLLM's own
 parser): `--model` or a positional model, the parallelism and scheduler flags,
-`--served-model-name`, `--reasoning-parser`, `--host`, `--port` and the rest.
-Its defaults match `bench run` (`--seed 42`, `--dtype bfloat16`). Pass the limits
-explicitly, because vLLM's own server defaults differ from `bench run`'s.
+`--moe-backend`, `--served-model-name`, `--reasoning-parser`, `--host`, `--port`
+and the rest. Its defaults match `bench run` (`--seed 42`, `--dtype bfloat16`).
+Pass the limits explicitly, because vLLM's own server defaults differ from
+`bench run`'s. `engine_kwargs` records the same fields as `bench run`'s,
+including `moe_backend`.
 
 | Bench flag | Default | Notes |
 | --- | --- | --- |
@@ -572,6 +575,7 @@ MAX_NUM_SEQS=128 MAX_NUM_BATCHED_TOKENS=2048 \
 | `MAX_MODEL_LEN` | `--max-model-len`, omitted when blank | blank |
 | `DTYPE` | `--dtype` | `bfloat16` |
 | `KV_CACHE_DTYPE` | `--kv-cache-dtype` | `auto` |
+| `MOE_BACKEND` | `--moe-backend` | `auto` |
 | `SEED` | `--seed` | `42` |
 | `LOAD_FORMAT` | `--load-format` | `auto` |
 | `RESOLVE_ONLY` | `--resolve-only` when `1` | `0` |

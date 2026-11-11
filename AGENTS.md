@@ -1455,10 +1455,10 @@ The KV factor controls both prefill-key and decode-KV. The editable `profile.sh`
 optional settings unset and forwards only explicit nonempty values, so the
 CLI owns its defaults. Keep every `profile` option reachable from the template,
 including `GRID_FACTOR`, JSON-valued `CUDAGRAPH`, `DP_DEGREES` (`--dp`),
-`EP_DEGREES` (`--ep`), `MOE_ROUNDS` and explicit logging; do not
-silently enable a TP sweep or native DP acquisition. The separate multi-model
-`profile-all.sh` remains an explicitly configured campaign, not a default-parity
-wrapper. What picks sqrt(2)
+`EP_DEGREES` (`--ep`), `MOE_ROUNDS`, `MOE_BACKEND` (`--moe-backend`) and
+explicit logging; do not silently enable a TP sweep or native DP acquisition.
+The separate multi-model `profile-all.sh` remains an explicitly configured
+campaign, not a default-parity wrapper. What picks sqrt(2)
 over 1.5 -- which is *coarser*, not
 finer, since 1.5 > sqrt(2) -- is that `_geometric_grid` accumulates in float
 and rounds only for output, so the even powers land exactly:
@@ -2693,6 +2693,21 @@ experts take the unquantized modular path. The FP8 dtype is
 `current_platform.fp8_dtype()`, as vLLM's `per_block_cast_to_fp8` writes it. Add a
 format (DeepSeek-V4's MXFP4 experts) as one class in `FORMATS` plus its
 `_DP1_PREPARE` rows; a method no format matches keeps the live path.
+
+The profiler's `--moe-backend` (`ProfileArgs.moe_backend`) is vLLM's own
+`KernelConfig.moe_backend`, passed by `fuse_engine_kwargs` to every engine,
+the native MoE engine included. vLLM copies it into each MoE layer's
+`FusedMoEConfig` and `MoeTarget.resolve` keeps it (`dataclasses.replace`), so
+each format's `select_<fmt>_moe_backend` reads it for the target and the live
+path's engine kernel was selected with it; do not add a second route into the
+target config. `configured_backend` records a non-auto value as
+`expert_region.moe_backend_configured`, part of the semantic contract, so a
+table measured with another requested backend is refused on resume; `auto`
+adds nothing, keeping existing contracts' identities. It stays out of the
+variant name, because only MoE tables change. vLLM normalizes and validates
+the value per version; the CLIs only mirror its spelling. `bench run
+--moe-backend` (default `auto`) and `bench serve` (vLLM's flag) record it in
+`engine_kwargs`.
 
 An EP>1 target's shared expert (`runner._shared_experts`) is measured as a
 `shared_experts` component on local rows, placed after the other components.
