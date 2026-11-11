@@ -73,9 +73,9 @@ class _ScopeIndex:
             parent = candidate
 
 
-def match_catalog(name, ancestors, catalog):
+def match_catalog(name, ancestors, catalog, layer_type=None):
     """Use the catalog reader's exact existing specificity/exclusion rules."""
-    return _match_slice(_strip_class_name(name), ancestors, catalog)
+    return _match_slice(_strip_class_name(name), ancestors, catalog, layer_type)
 
 
 def _summary_name(module):
@@ -104,8 +104,11 @@ class ScopedModules:
     Roots are caller-supplied existing nn.Modules, never family-selected here.
     Sampler wrappers or a method called directly instead of through Module.__call__
     must be adapted by the caller; unobserved GPU work is otherwise refused.
+
+    ``layer_types`` (one engine-config value per decoder layer) is given only
+    for a catalog with layer-typed entries; see ``_decoder_layer_types``.
     """
-    def __init__(self, roots, forward_prefix=FORWARD_PREFIX):
+    def __init__(self, roots, forward_prefix=FORWARD_PREFIX, layer_types=None):
         if not roots:
             raise ValueError('At least one module root is required')
         self.roots = dict(roots)
@@ -134,6 +137,8 @@ class ScopedModules:
                     visit(child, path + '.' + name, active | {key})
         for path, module in self.roots.items():
             visit(module, path, set())
+        self._decoder_layer_types = (None if layer_types is None
+                                     else _decoder_layer_types(self._paths, layer_types))
 
     def _stack(self):
         if not hasattr(self._local, 'stack'):
@@ -217,9 +222,38 @@ class ScopedModules:
             yield
 
     def metadata(self):
-        return dict(calls=[dict(value) for value in self._calls],
-                    auxiliary=[dict(value) for value in self._aux],
-                    module_count=len(self._modules), forward_prefix=self.forward_prefix)
+        metadata = dict(calls=[dict(value) for value in self._calls],
+                        auxiliary=[dict(value) for value in self._aux],
+                        module_count=len(self._modules), forward_prefix=self.forward_prefix)
+        if self._decoder_layer_types is not None:
+            metadata['decoder_layer_types'] = dict(self._decoder_layer_types)
+        return metadata
+
+
+def _decoder_layer_types(paths, layer_types):
+    """``{id(decoder layer module): its layer type}`` for this engine.
+
+    vLLM builds a decoder's layers as one list at ``<prefix>.layers``
+    (``make_layers``), so layer ``i`` sits at ``....layers.i`` -- the index
+    vLLM's own ``extract_layer_index`` reads, and the index the engine's
+    ``layer_types`` is keyed by. Exactly one such list must hold one module
+    per configured layer; anything else (a drafter's layer list of the same
+    length, say) is refused rather than guessed between.
+    """
+    import re
+    if not layer_types or any(not isinstance(value, str) or not value for value in layer_types):
+        raise ValueError('Layer types need one nonempty value per decoder layer')
+    lists = defaultdict(dict)
+    for key, module_paths in paths.items():
+        for path in module_paths:
+            match = re.fullmatch(r'(.*)\.layers\.(\d+)', path)
+            if match:
+                lists[match.group(1)][int(match.group(2))] = key
+    found = [layers for layers in lists.values() if set(layers) == set(range(len(layer_types)))]
+    if len(found) != 1:
+        raise ValueError(f'Layer-typed entries need exactly one decoder layer list of '
+                         f'{len(layer_types)} modules; found {len(found)}')
+    return {key: layer_types[index] for index, key in found[0].items()}
 
 
 def extract(cpu, gpu, catalog, metadata, iterations,
@@ -232,11 +266,19 @@ def extract(cpu, gpu, catalog, metadata, iterations,
     groups use full runtime parameter-signature paths, NOT instance identity.
     Parent normalization is the parent GROUP's call count times occurrences;
     invocation normalization uses the matched group's own invocation count.
+
+    A catalog with layer-typed entries needs ``metadata['decoder_layer_types']``
+    (``ScopedModules(layer_types=...)``): each call takes the type of the
+    decoder layer it runs in, and typed groups are tallied per type.
     """
     if type(iterations) is not int or iterations <= 0 or not catalog:
         raise ValueError('Positive iterations and a nonempty catalog are required')
     if isinstance(metadata, list):
         metadata = dict(calls=metadata, auxiliary=[])
+    typed = any(spec.get('layer_type') is not None for spec in catalog.values())
+    decoder_types = metadata.get('decoder_layer_types') if typed else {}
+    if typed and not decoder_types:
+        raise ValueError("Layer-typed catalog entries need the engine's decoder layer types")
     records = metadata['calls']
     calls = {value['id']: dict(value) for value in records}
     if len(calls) != len(records) or not calls:
@@ -290,7 +332,12 @@ def extract(cpu, gpu, catalog, metadata, iterations,
             if parent['forward'] != call['forward'] or not _contained(call_events[call['parent']], event):
                 raise ValueError('Dynamic parent/forward scope mismatch')
         call['ancestors'] = [calls[i]['class_name'] for i in ancestry[:-1]]
-        call['canonical'] = match_catalog(call['class_name'], call['ancestors'], catalog)
+        # The innermost decoder layer on the call's own dynamic chain, so a
+        # module shared between layers takes the type of the layer calling it.
+        call['layer_type'] = next((decoder_types[calls[i]['module_id']] for i in reversed(ancestry)
+                                   if calls[i]['module_id'] in decoder_types), None)
+        call['canonical'] = match_catalog(call['class_name'], call['ancestors'], catalog,
+                                          call['layer_type'])
         call['summary_path'] = tuple(calls[i]['summary_name'] for i in ancestry)
         call['direct'], call['descendants'] = [], []
     for index, event in auxiliary.items():
@@ -356,7 +403,7 @@ def extract(cpu, gpu, catalog, metadata, iterations,
         # node, including raw CUDA names. Preserve the full name for summary
         # identity and activity auditing, but match its compatibility label.
         raw_label = event.name().split('(', 1)[0]
-        raw_canonical = match_catalog(raw_label, ancestors, catalog)
+        raw_canonical = match_catalog(raw_label, ancestors, catalog, call['layer_type'])
         raw_nodes.append((deepest, event, raw_canonical))
         module_bindings = [calls[index]['canonical'] for index in chains[deepest]
                            if calls[index]['canonical'] is not None]
@@ -399,6 +446,7 @@ def extract(cpu, gpu, catalog, metadata, iterations,
         per_call=[dict(id=call['id'], parent=call['parent'], forward=call['forward'],
             class_name=call['class_name'], summary_name=call['summary_name'],
             scope_kind=call.get('scope_kind', 'module'),
+            **({'layer_type': call['layer_type']} if typed else {}),
             canonical=call['canonical'], ancestors=call['ancestors'], paths=call.get('paths', []),
             direct_counts=dict(Counter(event.name() for event in call['direct'])),
             descendant_counts=dict(Counter(event.name() for event in call['descendants'])),
@@ -412,67 +460,101 @@ def extract(cpu, gpu, catalog, metadata, iterations,
 
 
 def _summarize(calls, raw_nodes, catalog, iterations, forward=None):
+    # Same-looking calls of different decoder-layer types share a group. A
+    # group's own canonical is therefore only ever an untyped entry; calls in
+    # typed decoder layers are also tallied per type (``layer_types``), with
+    # the typed entry they matched, for the per-type normalization below.
+    typed_names = {name for name, spec in catalog.items() if spec.get('layer_type') is not None}
+
+    def tally(group, layer_type, canonical, cuda_ns):
+        if layer_type is None:
+            return
+        typed = canonical if canonical in typed_names else None
+        entry = group['layer_types'].setdefault(layer_type, dict(canonical=typed, invocations=0, cuda_ns=0))
+        if entry['canonical'] != typed:
+            raise ValueError('Inconsistent runtime summary group')
+        entry['invocations'] += 1
+        entry['cuda_ns'] += cuda_ns
+
     groups = {}
     for call in calls.values():
         if forward is not None and call['forward'] != forward:
             continue
         key = call['summary_path']
+        untyped = None if call['canonical'] in typed_names else call['canonical']
         if key not in groups:
             groups[key] = dict(name=call['summary_name'], kind='module', class_name=call['class_name'],
-                canonical=call['canonical'], invocations=0, cuda_ns=0, calls=[])
+                canonical=untyped, invocations=0, cuda_ns=0, calls=[], layer_types={})
         group = groups[key]
-        if group['kind'] != 'module' or group['canonical'] != call['canonical']:
+        if group['kind'] != 'module' or group['canonical'] != untyped:
             raise ValueError('Inconsistent runtime summary group')
         group['invocations'] += 1
         group['cuda_ns'] += call['union_ns']
         group['calls'].append(call['id'])
+        tally(group, call.get('layer_type'), call['canonical'], call['union_ns'])
     for parent, event, canonical in raw_nodes:
         if forward is not None and calls[parent]['forward'] != forward:
             continue
         key = calls[parent]['summary_path'] + (event.name(),)
+        untyped = None if canonical in typed_names else canonical
         if key not in groups:
             groups[key] = dict(name=event.name(), kind='cuda', class_name=event.name(),
-                canonical=canonical, invocations=0, cuda_ns=0, calls=[])
+                canonical=untyped, invocations=0, cuda_ns=0, calls=[], layer_types={})
         group = groups[key]
-        if group['kind'] != 'cuda' or group['canonical'] != canonical:
+        if group['kind'] != 'cuda' or group['canonical'] != untyped:
             raise ValueError('CUDA/module summary name collision')
         group['invocations'] += 1
         group['cuda_ns'] += event.duration_ns()
+        tally(group, calls[parent].get('layer_type'), canonical, event.duration_ns())
 
     layer_us, components = defaultdict(float), []
     tree_nodes = {path: dict(entry=dict(name=group['name'], cuda_time_us=group['cuda_ns']/1000,
-                         invocations=group['invocations']), children=[])
+                         invocations=group['invocations'],
+                         **({'layer_types': {layer_type: dict(cuda_time_us=entry['cuda_ns']/1000,
+                                                              invocations=entry['invocations'])
+                                             for layer_type, entry in group['layer_types'].items()}}
+                            if group['layer_types'] else {})), children=[])
                   for path, group in groups.items()}
     roots = []
     for path, group in groups.items():
         if len(path) == 1:
             roots.append(tree_nodes[path])
-            parent_calls = iterations
+            parent_calls, parent_types = iterations, {}
         else:
             if path[:-1] not in groups:
                 raise ValueError('Missing summary parent')
             tree_nodes[path[:-1]]['children'].append(tree_nodes[path])
             parent_calls = groups[path[:-1]]['invocations']
-        canonical = group['canonical']
-        if canonical is None:
-            continue
-        spec = catalog[canonical]
-        occurrences = spec.get('occurrences') or 1
-        if type(occurrences) is not int or occurrences <= 0:
-            raise ValueError('Invalid occurrence count')
-        mode = spec.get('normalization', 'parent')
-        if mode == 'parent':
-            denominator = parent_calls * occurrences
-        elif mode == 'invocations':
-            denominator = group['invocations']
-        else:
-            raise ValueError('Unknown canonical normalization')
-        value = group['cuda_ns'] / (1000 * denominator)
-        layer_us[canonical] += value
-        components.append(dict(canonical=canonical, summary_path=path, kind=group['kind'],
-                               normalization=mode, occurrences=occurrences,
-                               invocations=group['invocations'], parent_calls=parent_calls,
-                               denominator=denominator, total_us=group['cuda_ns']/1000, normalized_us=value))
+            parent_types = groups[path[:-1]]['layer_types']
+        parts = []
+        if group['canonical'] is not None:
+            parts.append((group['canonical'], None, group['invocations'], group['cuda_ns'], parent_calls))
+        for layer_type, entry in group['layer_types'].items():
+            if entry['canonical'] is not None:
+                parts.append((entry['canonical'], layer_type, entry['invocations'], entry['cuda_ns'],
+                              parent_types.get(layer_type, {}).get('invocations')))
+        for canonical, layer_type, invocations, cuda_ns, parents in parts:
+            spec = catalog[canonical]
+            occurrences = spec.get('occurrences') or 1
+            if type(occurrences) is not int or occurrences <= 0:
+                raise ValueError('Invalid occurrence count')
+            mode = spec.get('normalization', 'parent')
+            if mode == 'parent':
+                if not parents:
+                    raise ValueError(f'{canonical!r} is layer-typed but its parent made no call '
+                                     'in a layer of that type')
+                denominator = parents * occurrences
+            elif mode == 'invocations':
+                denominator = invocations
+            else:
+                raise ValueError('Unknown canonical normalization')
+            value = cuda_ns / (1000 * denominator)
+            layer_us[canonical] += value
+            components.append(dict(canonical=canonical, summary_path=path, kind=group['kind'],
+                                   normalization=mode, occurrences=occurrences,
+                                   invocations=invocations, parent_calls=parents,
+                                   denominator=denominator, total_us=cuda_ns/1000, normalized_us=value,
+                                   **({'layer_type': layer_type} if layer_type is not None else {})))
     # Reuse the shipped normalization/deduplication implementation itself.
     layer_us = {sample.layer: sample.microseconds for sample in extract_samples(roots, catalog, iterations)}
     return dict(layer_us=layer_us, summary_tree=roots, components=components)
@@ -617,7 +699,8 @@ Scopes = ScopedModules
 
 def collect(roots, iterations, callback, catalog, *, forward_prefix=FORWARD_PREFIX,
             strict_coverage=False, strict_model_coverage=False, require_complete=False,
-            return_events=False, scope_contexts=None, expected_contexts=None, context_diagnostic=False):
+            return_events=False, scope_contexts=None, expected_contexts=None, context_diagnostic=False,
+            layer_types=None):
     """Collect ``callback(index)`` eagerly without adding warmups or padding.
 
     ``roots`` is a mapping of existing modules, supplied by a runner adapter.
@@ -625,6 +708,8 @@ def collect(roots, iterations, callback, catalog, *, forward_prefix=FORWARD_PREF
     synchronization policy and lifecycle. Model outputs are not retained.
     ``return_events`` is for bounded diagnostics; do not retain raw contexts
     across a large sweep. No Chrome trace or Python-stack tree is generated.
+    ``layer_types`` (the engine's per-decoder-layer types) is required by,
+    and only used for, a catalog with layer-typed entries.
     """
     if type(iterations) is not int or iterations <= 0:
         raise ValueError('iterations must be a positive integer')
@@ -647,9 +732,10 @@ def collect(roots, iterations, callback, catalog, *, forward_prefix=FORWARD_PREF
     if contexts.get('callables'):
         from .callable_scopes import DeclaredCallableScopes
         scopes = DeclaredCallableScopes(roots, declarations=contexts['callables'],
-            methods=contexts['methods'], forward_prefix=forward_prefix)
+            methods=contexts['methods'], forward_prefix=forward_prefix, layer_types=layer_types)
     else:
-        scopes = RuntimeMethodScopes(roots, methods=contexts['methods'], forward_prefix=forward_prefix)
+        scopes = RuntimeMethodScopes(roots, methods=contexts['methods'], forward_prefix=forward_prefix,
+                                     layer_types=layer_types)
     profiler = torch.profiler.profile(
         activities=[torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA],
         record_shapes=False, with_stack=False, with_modules=False,

@@ -89,10 +89,19 @@ def capture(runner, fire, catalog, iterations, *, forward_prefix=None, diagnosti
         raise ValueError('A positive timed-forward count is required')
     if not runner.vllm_config.model_config.enforce_eager:
         raise ValueError('Layer acquisition requires enforce_eager; graph components use their own contract')
+    layer_types = None
+    if any(spec.get('layer_type') is not None for spec in catalog.values()):
+        # This engine's own layers (a prefix or a reordered stack), from the
+        # config it built them from -- the same resolver the catalog's blocks
+        # and the simulator use.
+        from profiler.core.stack import resolve_stack
+        layer_types = [spec.attn for spec in
+                       resolve_stack(runner.vllm_config.model_config.hf_config.to_dict())]
     result = collect(roots_from_runner(runner, sampler_adapter=wrap_sampler_for_profiling),
                      iterations, lambda _index: fire(), catalog,
                      forward_prefix=forward_prefix or FORWARD_PREFIX, scope_contexts=scope_contexts,
-                     expected_contexts=expected_contexts, context_diagnostic=diagnostic)
+                     expected_contexts=expected_contexts, context_diagnostic=diagnostic,
+                     layer_types=layer_types)
     values = result['layer_us']
     if ((not values and not result.get('context_samples'))
             or any(not math.isfinite(v) or v <= 0 for v in values.values())):

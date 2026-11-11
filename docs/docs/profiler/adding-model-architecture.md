@@ -345,6 +345,7 @@ share a granularity.
 | `normalization` | optional | `parent` divides by parent calls × sequence occurrences; `invocations` divides by matched calls. Defaults to `parent`, except whole-block `moe` entries default to `invocations` |
 | `within` | optional | An observed **ancestor** class, declared operator name or callable semantic name. The name must match and, when `within` is set, at least one alternative must occur in runtime ancestry. Accepts a list |
 | `not_within` | optional | Ancestor class(es) that **disqualify** a node. For when one class plays two roles that `within` cannot separate because it is the immediate parent in both — DeepSeek's shared expert is a `DeepseekV2MLP`, exactly like a dense layer's own `mlp`, and is 9x narrower. Accepts a list |
+| `layer_type` | optional | A `layer_types` value (a `blocks.attn` key). The entry claims only calls made inside decoder layers of that type and is measured as if the engine held only those layers; see [layer-typed entries](#layer-typed-entries) |
 | `tp_stable` | optional (default `false`) | `true` if the layer's latency doesn't depend on TP degree (layernorms, sampler). Profiled once at TP=1; the writer replicates stable `dense`/`per_sequence` rows, while stable MTP rows are read directly at TP1 |
 | `tp_output_reduction` | optional | `all_reduce` on a `dense` row-output projection; emits a TP reduction of its full output at activation dtype |
 | `sequence_parallel` | optional | Whether a MoE wrapper sequence-shards inputs under DP+TP, i.e. whether the family's vLLM model code reads `use_sequence_parallel_moe` (Qwen3-MoE and DeepSeek do; Mixtral and PhiMoE do not). Audit it from that code: a TP>1 × DP>1 deployment of a MoE entry without it is refused by the profiler and the simulator alike |
@@ -382,7 +383,44 @@ ones as `layernorm`, and `within: LlamaForCausalLM` catches the last as
 within `LlamaAttention`) from `down_proj` (the same class within
 `LlamaMLP`).
 
-The `(binding kind, name(s), within, not_within)` combination must be **globally unique** across
+### Layer-typed entries
+
+`within` cannot help when two layer types run the same classes with the same
+parameter shapes. Beam's sliding-window and full-attention layers are both a
+`BeamAttention` holding vLLM's `Attention`, and only the window passed to the
+kernel differs. The profiler merges same-looking calls into one group, so both
+types' times would land in one averaged number. `layer_type` names the type
+an entry measures, using the checkpoint's own `layer_types` values:
+
+```yaml
+catalog:
+  attention:
+    sliding_attention: {vllm: Attention, layer_type: sliding_attention}
+    attention:         {vllm: Attention, layer_type: full_attention}
+blocks:
+  attn:
+    sliding_attention:
+      pre_attn: [..., sliding_attention, ...]
+    full_attention:
+      pre_attn: [..., attention, ...]
+```
+
+A call's type is the type of the decoder layer it runs in, read from the
+engine's own config by layer index (layer `i` sits at `….layers.i` in vLLM's
+module tree). A typed entry counts only those calls, and divides by its
+parent's calls in layers of that same type: the value an engine holding only
+that type's layers would give. Three rules keep this unambiguous, and the
+loader enforces them:
+
+- `layer_type` must be a `blocks.attn` key, and the entry may appear only in
+  that type's attention block (or its `sparse_attn` overlay).
+- A binding is typed or untyped throughout the catalog: an untyped entry on the
+  same class, operator or callable would claim the remaining types' calls,
+  divided by every type's parent calls.
+- Catalogs that never use the field run the original matching code, and
+  their acquisition identities are unchanged.
+
+The `(binding kind, name(s), within, not_within, layer_type)` combination must be **globally unique** across
 the catalog; the loader rejects duplicates by design, because otherwise one
 profiled kernel would be credited to two canonical names.
 

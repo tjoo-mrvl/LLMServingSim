@@ -274,6 +274,21 @@ rotated query half back into `q` belongs there.
 Acquisition rejects shared CUDA activity across canonical bindings. Old Phi
 glue measurements require a dense-category refresh, not a metadata restamp.
 
+**Layer-typed entries.** `LayerEntry.layer_type` (a `blocks.attn` key) limits
+an entry to calls inside decoder layers of that type, for layer types that run
+the same classes with the same parameter shapes (Beam: sliding-window and full
+attention are both `BeamAttention` > `Attention`). Same-looking calls merge into
+one summary group, so a typed entry is tallied per type inside that group and
+divided by its parent's calls of the same type; untyped entries keep the group
+totals. Keep the three normalizations consistent (`_summarize`,
+`extract_samples`, `method_scopes._transparent_values`). A call's type comes
+from the innermost decoder layer on its dynamic chain; the decoder layers are
+the one `....layers.<i>` list whose size equals the engine's resolved stack
+(`runner_capture.capture` passes `stack.resolve_stack` of the live config).
+Validation: the entry appears only in its own type's attention block, and a
+binding is typed or untyped throughout. A catalog without the field takes the
+untyped path, with unchanged slices and identities.
+
 For `deepseek_v32` and `glm_moe_dsa`, normalize the native `layer_types` cache
 label `deepseek_sparse_attention` to the catalog's full-attention block axis.
 Sparse indexer selection remains a separate axis; this normalization changes

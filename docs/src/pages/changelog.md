@@ -241,6 +241,23 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   `TritonExperts`. See
   [Native MoE components → Choosing the expert kernel](https://llmservingsim.ai/docs/profiler/native-moe-components#choosing-the-expert-kernel).
 
+- A catalog entry can name the layer type it measures with `layer_type`, a
+  `layer_types` value such as `sliding_attention`. It then claims only calls made
+  inside decoder layers of that type, and its time and per-layer divisor count
+  only those layers, as an engine holding only that type would. Beam needs it:
+  its sliding-window and full-attention layers run the same `Attention` class
+  with the same parameter shapes, so the profiler would otherwise average the
+  two kernels into one number and divide by both types' calls. The loader
+  requires the entry to appear only in its own type's attention block and a
+  binding to be typed or untyped throughout. Catalogs without the field are
+  unchanged, down to their acquisition identities. Checked on an A10G: on a
+  reduced BF16 Beam under vLLM 0.33 (5 sliding layers and 1 full), the two
+  attention kernels came out separately, equal for prefill inside the 512-token
+  window (median ratio 0.997) and with sliding decode flat beyond it; on a reduced
+  DeepSeek-R1 under vLLM 0.31, the new code resumed dense and attention tables
+  measured before the change with nothing to re-measure. See
+  [Adding a model architecture → Layer-typed entries](https://llmservingsim.ai/docs/profiler/adding-model-architecture#layer-typed-entries).
+
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch
   reserve that grows with the row count must fit, and a point that does not now

@@ -18,9 +18,11 @@ Matching rule: a catalog entry matches a node iff
     ending in ``*`` matches by prefix)
 AND (entry.within is None OR some ancestor_class is in entry.within)
 AND no ancestor_class is in entry.not_within
+AND (entry.layer_type is None OR the call's decoder layer is of that type)
 
 The DFS path carries the list of ancestor class names, so the
-``within`` check is just a membership test.
+``within`` check is just a membership test. Layer types ride on the nodes
+(``extract_samples``).
 
 Several nodes may match one canonical name, and then the samples are
 **summed**: a canonical layer is one trace node, so every profile node bound
@@ -127,6 +129,7 @@ def _match_slice(
     node_class: str,
     ancestors: list[str],
     slice_: dict[str, dict[str, Any]],
+    layer_type: str | None = None,
 ) -> str | None:
     """Return the canonical layer name that matches, or None.
 
@@ -143,10 +146,18 @@ def _match_slice(
     (``Qwen3Attention``) doesn't get swallowed by the outer catalog
     entry purely because of YAML ordering. Entries without ``within``
     are treated as the lowest-specificity fallback.
+
+    ``layer_type`` is the decoder-layer type the call was made in (None
+    outside a decoder layer, or when no entry in the catalog is typed). An
+    entry with a ``layer_type`` matches only calls of that type; the catalog
+    never binds one name both typed and untyped (``Architecture``).
     """
     best_name: str | None = None
     best_depth = -2  # within=None → depth -1; any match wins over no match
     for canonical, spec in slice_.items():
+        wanted_type = spec.get("layer_type")
+        if wanted_type is not None and wanted_type != layer_type:
+            continue
         # ``vllm`` may be a list of alternatives, for a family that swaps the
         # class by checkpoint rather than by structure (Llama 3's
         # ``Llama3RotaryEmbedding`` where Llama 1/2 use plain
@@ -218,13 +229,37 @@ def extract_samples(
     exactly what happened to ``embedding``, ``lm_head``, ``sampler`` and
     Qwen3.5's whole drafter under vLLM 0.28, where a top-level node is
     reported per forward rather than merged into one wrapper.
+
+    A node made of calls in typed decoder layers also carries
+    ``entry["layer_types"]``: per layer type, those calls' CUDA time and count.
+    A layer-typed entry (``LayerEntry.layer_type``) reads only its own type's
+    time, divided by the parent's calls of that same type -- the result an
+    engine holding only that type's layers would give. Sliding-window and
+    full-attention layers merge into one node (same classes, same parameter
+    shapes), so the node totals would average the two and divide by both.
     """
     totals: dict[str, float] = {}
+
+    def add(canonical: str, cuda_us: float, invocations: int,
+            parent_invocations: int | None) -> None:
+        occurrences = max(1, int(slice_[canonical].get("occurrences") or 1))
+        normalization = slice_[canonical].get("normalization", "parent")
+        if normalization == "invocations":
+            denominator = invocations
+        elif normalization == "parent":
+            if not parent_invocations:
+                raise ValueError(f"{canonical!r} is layer-typed but its parent made no "
+                                 "call in a layer of that type")
+            denominator = parent_invocations * occurrences
+        else:
+            raise ValueError(f"Unknown timing normalization: {normalization!r}")
+        totals[canonical] = totals.get(canonical, 0.0) + cuda_us / denominator
 
     def walk(
         nodes: list[dict[str, Any]],
         ancestors: list[str],
         parent_invocations: int,
+        parent_types: dict[str, int],
     ) -> None:
         # Compatibility with historical vLLM Python-call summaries, which
         # could repeat an already-merged top-level entry per sibling or
@@ -242,31 +277,28 @@ def extract_samples(
                 continue
             seen.add(fingerprint)
 
-            # Try to match this node against the requested slice.
+            # Try to match this node against the requested slice. Without a
+            # layer type only untyped entries can match.
             canonical = _match_slice(cls, ancestors, slice_)
             if canonical is not None:
-                cuda_us = float(node["entry"]["cuda_time_us"])
-                occurrences = max(
-                    1, int(slice_[canonical].get("occurrences") or 1)
-                )
-                normalization = slice_[canonical].get("normalization", "parent")
-                if normalization == "invocations":
-                    denominator = invocations
-                elif normalization == "parent":
-                    denominator = parent_invocations * occurrences
-                else:
-                    raise ValueError(f"Unknown timing normalization: {normalization!r}")
-                totals[canonical] = totals.get(canonical, 0.0) + (
-                    cuda_us / denominator
-                )
+                add(canonical, float(node["entry"]["cuda_time_us"]), invocations,
+                    parent_invocations)
+            by_type = node["entry"].get("layer_types") or {}
+            for layer_type, tally in by_type.items():
+                typed = _match_slice(cls, ancestors, slice_, layer_type)
+                if typed is not None and slice_[typed].get("layer_type") == layer_type:
+                    add(typed, float(tally["cuda_time_us"]),
+                        max(1, int(tally["invocations"])), parent_types.get(layer_type))
 
             # Always recurse, even after a match. Some catalog entries
             # are defined by parent-class; their actual kernel time is
             # in a leaf that we want to reach independently.
             children = node.get("children") or []
-            walk(children, ancestors + [cls], invocations)
+            walk(children, ancestors + [cls], invocations,
+                 {layer_type: max(1, int(tally["invocations"]))
+                  for layer_type, tally in by_type.items()})
 
-    walk(tree, ancestors=[], parent_invocations=max(1, int(iterations)))
+    walk(tree, ancestors=[], parent_invocations=max(1, int(iterations)), parent_types={})
     return [
         TimingSample(layer=name, microseconds=us) for name, us in totals.items()
     ]

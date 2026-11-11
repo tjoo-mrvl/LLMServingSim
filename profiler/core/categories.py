@@ -219,6 +219,8 @@ def _entry_dict(
             "tp_stable": e.tp_stable,
             "occurrences": occurrences.get(name, 1),
             "normalization": e.normalization or normalization,
+            # Only when set, so an untyped slice (and its identity) is unchanged.
+            **({"layer_type": e.layer_type} if e.layer_type is not None else {}),
         }
         for name, e in entries.items()
     }

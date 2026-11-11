@@ -328,6 +328,24 @@ class LayerEntry(BaseModel):
             return [self.not_within]
         return list(self.not_within)
 
+    layer_type: str | None = None
+    """Claim only calls made inside decoder layers of this ``layer_types``
+    value (a ``blocks.attn`` key), and measure the entry as if the engine
+    held only those layers.
+
+    Needed when two layer types run the same classes with the same parameter
+    shapes, so neither ``vllm`` nor ``within`` can tell them apart. Beam's
+    sliding-window and full-attention layers are both a ``BeamAttention``
+    holding vLLM's ``Attention``; only the window differs, so
+    ``sliding_attention`` and ``attention`` bind ``Attention`` once each, with
+    ``layer_type: sliding_attention`` and ``layer_type: full_attention``. A
+    call's type is its decoder layer's entry in the engine's own config.
+
+    The entry's time and its per-layer divisor both count only the layers of
+    that type; without that, the shared parent would divide one type's time
+    by both types' calls. A binding is either typed or untyped throughout the
+    catalog, and a typed entry belongs only to its own type's block."""
+
     tp_stable: bool = False
     """If True, profile this layer only at TP=1 and replicate the
     results into every tp{N}/ folder."""
@@ -569,6 +587,26 @@ class ComponentLayoutGroup(BaseModel):
     sites: list[list[str]] | None = None
 
 
+def _binding_names(entry: LayerEntry) -> list[str]:
+    """The names an entry is matched by: its classes/kernels, operator or callable."""
+    if entry.callable is not None:
+        return [entry.callable.name]
+    if entry.operator is not None:
+        return [entry.operator]
+    return entry.vllm_names()
+
+
+def _names_overlap(a: str, b: str) -> bool:
+    """Whether two binding names can match one node (a trailing ``*`` is a prefix)."""
+    if a.endswith("*") and b.endswith("*"):
+        return a[:-1].startswith(b[:-1]) or b[:-1].startswith(a[:-1])
+    if a.endswith("*"):
+        return b.startswith(a[:-1])
+    if b.endswith("*"):
+        return a.startswith(b[:-1])
+    return a == b
+
+
 class Architecture(BaseModel):
     """Parsed architecture yaml.
 
@@ -646,6 +684,7 @@ class Architecture(BaseModel):
                 (entry.operator,) if entry.operator is not None else tuple(sorted(entry.vllm_names())),
                 tuple(sorted(entry.within_names())),
                 tuple(sorted(entry.not_within_names())),
+                entry.layer_type,
             )
             if key in pairs:
                 raise ValueError(
@@ -688,10 +727,49 @@ class Architecture(BaseModel):
                 f"layer order references names not in catalog: "
                 f"{sorted(set(unknown))}"
             )
+        self._check_layer_types()
 
         from profiler.core.component_layouts import validate_definitions
         validate_definitions(self.model_dump(exclude_none=True))
         return self
+
+    def _check_layer_types(self) -> None:
+        """Typed entries (``LayerEntry.layer_type``) stay inside their own block.
+
+        A typed entry is measured on its own type's layers only, so the trace
+        may emit it only there: listed in ``blocks.attn`` (or its
+        ``sparse_attn`` overlay) under its own type and nowhere else. And no
+        untyped entry may bind what a typed one binds: the untyped entry would
+        claim the other types' calls, divided by every type's parent calls.
+        """
+        typed = {name: entry for _, name, entry in self.catalog.all_entries()
+                 if entry.layer_type is not None}
+        if not typed:
+            return
+        homes: dict[str, set[str]] = {}
+        for blocks in (self.blocks.attn, self.blocks.sparse_attn):
+            for key, block in blocks.items():
+                for name in block.all_layers():
+                    homes.setdefault(name, set()).add(key)
+        elsewhere = {name for layers in self.blocks.mlp.values() for name in layers}
+        for section in (self.shared, self.mtp):
+            if section is not None:
+                elsewhere.update([*section.prologue, *section.head])
+        for name, entry in typed.items():
+            if entry.layer_type not in self.blocks.attn:
+                raise ValueError(f"{name!r}: layer_type {entry.layer_type!r} is not a blocks.attn key")
+            if homes.get(name) != {entry.layer_type} or name in elsewhere:
+                raise ValueError(f"{name!r} has layer_type {entry.layer_type!r}, so it may appear "
+                                 "only in that type's attention block")
+        for _, other_name, other in self.catalog.all_entries():
+            if other.layer_type is not None:
+                continue
+            for name, entry in typed.items():
+                if any(_names_overlap(a, b) for a in _binding_names(entry)
+                       for b in _binding_names(other)):
+                    raise ValueError(
+                        f"{other_name!r} binds what layer-typed {name!r} binds; give every "
+                        "entry on that binding a layer_type, or none of them")
 
     # ------------------------------------------------------------------
     # Convenience accessors

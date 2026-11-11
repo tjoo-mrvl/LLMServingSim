@@ -1194,6 +1194,10 @@ trailing `(...)`, and kernel nodes have no parentheses), a **list** of names —
 trailing `*` to match by **prefix**, which is the only workable binding for a
 fused kernel whose reported name inlines its dtypes. `not_within:` excludes an
 ancestor, for when one class plays two roles `within:` cannot separate.
+`layer_type:` (a `layer_types` value) limits an entry to calls in decoder layers
+of that type, measured as if only those layers existed: Beam's sliding-window
+and full-attention layers run the same `Attention` class, so each gets its own
+typed entry. See [layer-typed entries](https://llmservingsim.ai/docs/profiler/adding-model-architecture#layer-typed-entries).
 
 Beside the catalog, a yaml declares the layer order as `blocks:` (keyed by
 axis: `attn.<layer_types value>`, `sparse_attn.<same>` as an overlay,

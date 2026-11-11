@@ -76,7 +76,7 @@ def normalize(workload, catalog, scope_contexts):
     layer = next(iter(catalog))
     if declaration['kind'] != 'function' or declaration.get('within') is not None:
         raise ValueError('Isolated workload cannot fabricate method or runtime-owner ancestry')
-    if any(key in catalog[layer] for key in ('within', 'not_within')):
+    if any(key in catalog[layer] for key in ('within', 'not_within', 'layer_type')):
         raise ValueError('Isolated callable catalog cannot require model ancestry')
     tensors = work['tensors']
     if type(tensors) is not dict or not 1 <= len(tensors) <= 32:

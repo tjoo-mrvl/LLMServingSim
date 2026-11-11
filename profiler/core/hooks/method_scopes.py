@@ -132,6 +132,9 @@ def _transparent_values(result, metadata, catalog, iterations, forward=None):
         return cache[index]
 
     virtual_counts = Counter()
+    # Per decoder-layer type, for layer-typed entries: their parent calls in
+    # layers of their own type only (activity_collector._summarize).
+    virtual_counts_by_type = Counter()
     virtual_sources = defaultdict(set)
     invocation_counts = Counter()
     descriptions = {}
@@ -158,6 +161,9 @@ def _transparent_values(result, metadata, catalog, iterations, forward=None):
             descriptions[full_path] = (call['scope_kind'], virtual_path)
             continue
         virtual_counts[virtual_path] += 1
+        layer_type = by_call[index].get('layer_type')
+        if layer_type is not None:
+            virtual_counts_by_type[(virtual_path, layer_type)] += 1
         virtual_sources[virtual_path].add(full_path)
         if canonical is not None:
             invocation_counts[(canonical, virtual_path)] += 1
@@ -175,7 +181,8 @@ def _transparent_values(result, metadata, catalog, iterations, forward=None):
         # The production matcher uses the compatibility label before the
         # first '(' for raw CUDA leaves as well as module representations.
         # Keep the full name in grouping/identity, but not in the lookup.
-        canonical = base.match_catalog(base._strip_class_name(raw_name), actual_ancestors, catalog)
+        canonical = base.match_catalog(base._strip_class_name(raw_name), actual_ancestors, catalog,
+                                       by_call[owner].get('layer_type'))
         full_path = full_parent + (raw_name,)
         virtual_path = virtual_parent + (raw_name,)
         descriptions[full_path] = ('cuda', virtual_path)
@@ -206,7 +213,12 @@ def _transparent_values(result, metadata, catalog, iterations, forward=None):
                     and (spec.get('within') or spec.get('not_within'))
                     and len(virtual_sources[virtual_path[:-1]]) > 1):
                 raise ValueError('Qualified method contexts merge a parent denominator; explicit normalization contract required')
-            parent_calls = virtual_counts[virtual_path[:-1]] if len(virtual_path) > 1 else iterations
+            layer_type = original.get('layer_type')
+            if layer_type is not None:
+                parent_calls = (virtual_counts_by_type[(virtual_path[:-1], layer_type)]
+                                if len(virtual_path) > 1 else 0)
+            else:
+                parent_calls = virtual_counts[virtual_path[:-1]] if len(virtual_path) > 1 else iterations
             denominator = parent_calls * (catalog[canonical].get('occurrences') or 1)
         elif mode == 'invocations':
             parent_calls = None
