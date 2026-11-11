@@ -263,7 +263,7 @@ TP restoration depends on the deployment. See the
 
 `blocks:` is keyed by **axis**, and which block a given layer runs comes from
 the checkpoint's own config, not from the yaml — `layer_types` decides the
-attention type, `first_k_dense_replace` / `decoder_sparse_step` /
+attention type, `mlp_layer_types` / `first_k_dense_replace` / `decoder_sparse_step` /
 `moe_layer_freq` the MLP, `sparse_attention_freq` / `index_topk_pattern`
 whether a sparse-selection branch applies. `profiler/core/stack.py` owns those
 rules and both the profiler and the simulator import it. A uniform stack is the

@@ -301,7 +301,7 @@ def _materialize_config(
     stay forwarded. Only keys the backbone already declares are touched,
     apart from the decoder depth and a scalar attention head-width override.
     """
-    from .stack import materialize_prefix
+    from .stack import PER_LAYER_SCHEDULES, materialize_prefix
     written = materialize_prefix(model_config, kwargs.get("hf_overrides") or {})
     inner = written.get("text_config")
     overrides = kwargs.get("hf_overrides") or {}
@@ -309,7 +309,7 @@ def _materialize_config(
     # already validated prefix schedule, never the original full-depth list.
     native_text = written.get("text_config", written)
     overrides = copy.deepcopy(overrides)
-    for key in ("linear_attn_config", "layer_types"):
+    for key in ("linear_attn_config", *PER_LAYER_SCHEDULES):
         if key in overrides and key in native_text:
             overrides[key] = copy.deepcopy(native_text[key])
     kwargs["hf_overrides"] = overrides
@@ -322,18 +322,21 @@ def _materialize_config(
                 inner[key] = copy.deepcopy(value)
     else:
         inner = written
-    # Profiling a decoder prefix must retain that prefix's explicit layer
-    # types. Newer config classes validate list length against the depth.
+    # Profiling a decoder prefix must retain that prefix's explicit per-layer
+    # schedules. Newer config classes validate list length against the depth
+    # (BeamConfig refuses layer_types or mlp_layer_types of any other length).
     depth = overrides.get("num_hidden_layers")
-    layer_types = overrides.get("layer_types", inner.get("layer_types"))
-    if depth is not None and isinstance(layer_types, list):
-        if type(depth) is not int or depth < 1 or len(layer_types) < depth:
-            raise ValueError("Profiling depth exceeds the explicit layer_types prefix")
-        inner["layer_types"] = copy.deepcopy(layer_types[:depth])
+    for key in PER_LAYER_SCHEDULES:
+        schedule = overrides.get(key, inner.get(key))
+        if depth is None or not isinstance(schedule, list):
+            continue
+        if type(depth) is not int or depth < 1 or len(schedule) < depth:
+            raise ValueError(f"Profiling depth exceeds the explicit {key} prefix")
+        inner[key] = copy.deepcopy(schedule[:depth])
         inner["num_hidden_layers"] = depth
         # An explicit override is applied again after reading config.json.
-        if "layer_types" in overrides:
-            overrides["layer_types"] = copy.deepcopy(layer_types[:depth])
+        if key in overrides:
+            overrides[key] = copy.deepcopy(schedule[:depth])
     if isinstance(written.get("text_config"), dict):
         # Those values are already present in the local file read by the
         # native config constructor. Apply them there once, not again to the

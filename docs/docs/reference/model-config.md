@@ -111,6 +111,7 @@ the same block — which is the right answer for Llama and for Qwen3.
 | `layer_types` | attention per layer | indexed directly, as vLLM's `qwen3_5.py` does |
 | `linear_attn_config.kda_layers`, `.full_attn_layers` | Kimi attention per layer | explicit one-based lists must partition the original decoder depth without duplicates or overlap; only engine construction trims a profiling prefix |
 | `full_attention_interval` | attention per layer, when `layer_types` is absent | `"linear_attention" if (i + 1) % interval else "full_attention"` |
+| `mlp_layer_types` | MLP per layer (Beam, and the vLLM 0.33 families that read the same values) | indexed directly, as vLLM 0.33's Beam model does: `"dense"` is a dense MLP, `"sparse"` MoE. Wins over the rules below; any other value is refused. A profiling prefix keeps its first N entries |
 | `decoder_sparse_step`, `mlp_only_layers` | MLP per layer (Qwen3-MoE) | MoE iff `i not in mlp_only_layers and (i + 1) % step == 0` |
 | `first_k_dense_replace`, `moe_layer_freq` | MLP per layer (DeepSeek / GLM) | MoE iff `i >= first_k_dense_replace and i % freq == 0`. A **list**-valued `moe_layer_freq` is a per-layer 0/1 flag instead, as MiniMax-M3 ships |
 | `sparse_attention_config.sparse_attention_freq` | sparse-attention flag per layer (MiniMax-M3) | sparse where the entry is non-zero |

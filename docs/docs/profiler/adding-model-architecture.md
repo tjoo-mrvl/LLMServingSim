@@ -721,6 +721,7 @@ so the answer is 5. Reasoning axis by axis gives 4 and is wrong.
 stack needs.
 
 Only rules read out of vLLM's own source are implemented: `layer_types`,
+`mlp_layer_types` (`dense` / `sparse` per layer; other values are refused),
 `full_attention_interval`, `first_k_dense_replace`, `decoder_sparse_step` +
 `mlp_only_layers`, and a list-valued `moe_layer_freq`. The conventions in this
 area genuinely disagree — DeepSeek tests `layer_idx % moe_layer_freq` while

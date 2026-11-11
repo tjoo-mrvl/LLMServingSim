@@ -21,11 +21,13 @@ campaign with its own overrides, not a CLI-default wrapper.
 ## Reduced model configurations
 
 The profiler reduces decoder depth separately for each category. When a model
-provides an explicit `layer_types` list, a depth of N retains its first N entries
-in their original order, including inside a nested `text_config`. A requested
-depth that is non-integer, non-positive or longer than that list is rejected.
-The source model config is not modified. Explicit `hf_overrides.layer_types`
-values are truncated consistently, including when forwarded to vLLM after config load.
+provides an explicit `layer_types` or `mlp_layer_types` list, a depth of N
+retains the first N entries of each in their original order, including inside a
+nested `text_config`; Beam's config class refuses either list at any other
+length. A requested depth that is non-integer, non-positive or longer than such a
+list is rejected. The source model config is not modified. Explicit
+`hf_overrides` values for either list are truncated consistently, including
+when forwarded to vLLM after config load.
 This preserves the selected prefix; it does not certify catalog coverage or
 end-to-end accuracy for a new model family.
 

@@ -40,6 +40,10 @@ FULL_ATTENTION = "full_attention"
 MLP_DENSE = "dense"
 MLP_MOE = "moe"
 
+# Config lists holding one entry per decoder layer. A profiling prefix keeps
+# the first N entries of each; Beam's config class refuses any other length.
+PER_LAYER_SCHEDULES = ("layer_types", "mlp_layer_types")
+
 # Config keys that carry the expert count, mirroring config.MOE_NUM_EXPERTS_KEYS.
 # Duplicated deliberately rather than imported: config.py pulls in pydantic,
 # and this module stays importable from the simulator container.
@@ -52,8 +56,9 @@ def materialize_prefix(config, overrides):
     Returns a new config without mutating either input. For a wrapper, only
     fields its text config owns (and explicit decoder/schedule fields) move
     into that text config; the engine still owns forwarding/consuming overrides.
-    It must forward an explicitly overridden layer_types/linear_attn_config
-    from this returned config, so native config loading cannot undo clipping.
+    It must forward an explicitly overridden per-layer schedule or
+    linear_attn_config from this returned config, so native config loading
+    cannot undo clipping.
     """
     kimi = config.get("model_type") in ("kimi_k3", "kimi_linear")
     if kimi and "text_config" in overrides:
@@ -64,8 +69,9 @@ def materialize_prefix(config, overrides):
         raise ValueError("text_config must be a mapping")
     source_depth = inner.get("num_hidden_layers")
     for name, value in overrides.items():
-        if (inner is result and name != "text_config") or name in inner or name in ("num_hidden_layers", "linear_attn_config",
-                                     "layer_types", "full_attention_interval"):
+        if (inner is result and name != "text_config") or name in inner or name in (
+                "num_hidden_layers", "linear_attn_config", "full_attention_interval",
+                *PER_LAYER_SCHEDULES):
             inner[name] = copy.deepcopy(value)
     depth = overrides.get("num_hidden_layers", source_depth)
     if depth is None:
@@ -87,8 +93,9 @@ def materialize_prefix(config, overrides):
         for name in ("kda_layers", "full_attn_layers"):
             inner["linear_attn_config"][name] = [
                 index for index in inner["linear_attn_config"][name] if index <= depth]
-    if isinstance(inner.get("layer_types"), list):
-        inner["layer_types"] = inner["layer_types"][:depth]
+    for name in PER_LAYER_SCHEDULES:
+        if isinstance(inner.get(name), list):
+            inner[name] = inner[name][:depth]
     return result
 
 
@@ -165,7 +172,7 @@ def text_config(cfg: dict[str, Any]) -> dict[str, Any]:
         # shadow the backbone's, but the backbone has no such keys, so the
         # update above is safe -- except for the two the wrapper always sets.
         for key in ("num_hidden_layers", "num_local_experts", "num_experts",
-                    "n_routed_experts", "moe_layer_freq", "layer_types",
+                    "n_routed_experts", "moe_layer_freq", *PER_LAYER_SCHEDULES,
                     "sparse_attention_config", "hidden_size"):
             if key in inner:
                 merged[key] = inner[key]
@@ -314,7 +321,25 @@ def _mlp_types(cfg: dict[str, Any], n: int) -> list[str]:
     A list-valued ``moe_layer_freq`` is a per-layer flag: MiniMax-M3's native
     ``minimax_m3/nvidia/model.py:109-114`` indexes the declared layer directly
     and compares it with zero. It does not repeat a shorter schedule.
+
+    A declared ``mlp_layer_types`` list wins over all of these. vLLM 0.33's
+    Beam (``models/beam/nvidia/model.py:101``) indexes it per layer, building
+    the dense MLP for ``"dense"`` and the MoE block for ``"sparse"``, and
+    Hunyuan-V4, Laguna, MUSE-Spark, EXAONE-MoE, Cohere2-MoE, Step3.5 and AXK1
+    read the same two values. Any other value names another block
+    (DeepSeek-V4's ``hash_moe``), so it is refused rather than guessed.
     """
+    declared = cfg.get("mlp_layer_types")
+    if declared is not None:
+        if not isinstance(declared, list) or len(declared) < n:
+            raise ValueError("mlp_layer_types must cover the original decoder depth")
+        kinds = {"dense": MLP_DENSE, "sparse": MLP_MOE}
+        unknown = sorted({str(value) for value in declared[:n]} - set(kinds))
+        if unknown:
+            raise ValueError(f"Unsupported mlp_layer_types values {unknown}; "
+                             "only 'dense' and 'sparse' are read from vLLM")
+        return [kinds[declared[i]] for i in range(n)]
+
     experts = _experts(cfg)
     if experts <= 0:
         return [MLP_DENSE] * n

@@ -334,8 +334,8 @@ has:
   mlp.<dense|moe>) x num_hidden_layers → shared.head`.
 
 Which block a given layer runs comes from the **checkpoint's own config**, not
-from the YAML: `layer_types` decides the attention, `first_k_dense_replace` /
-`decoder_sparse_step` / `moe_layer_freq` the MLP, `sparse_attention_freq` /
+from the YAML: `layer_types` decides the attention, `mlp_layer_types` /
+`first_k_dense_replace` / `decoder_sparse_step` / `moe_layer_freq` the MLP, `sparse_attention_freq` /
 `index_topk_pattern` whether a sparse-selection branch applies.
 `profiler/core/stack.py` owns those rules and both the profiler and the
 simulator read it, so the two cannot disagree about a hybrid stack.

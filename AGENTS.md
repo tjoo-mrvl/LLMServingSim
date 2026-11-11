@@ -203,9 +203,11 @@ is no per-layer question left, and the MLP was resolved once per *model*, which
 modelled DeepSeek-V3.2's and GLM-5's first three dense layers as MoE.
 
 Which block a given layer runs comes from the *checkpoint's* config
-(`layer_types`, `first_k_dense_replace`, `decoder_sparse_step`,
+(`layer_types`, `mlp_layer_types`, `first_k_dense_replace`, `decoder_sparse_step`,
 `moe_layer_freq`, `sparse_attention_freq`, `index_topk_pattern`), never from
-the yaml. `profiler/core/stack.py` owns those rules and **both** the profiler
+the yaml. A declared `mlp_layer_types` list wins: `dense` is a dense MLP and
+`sparse` the MoE block (vLLM 0.33's Beam and the families reading the same
+two values); any other value, such as DeepSeek-V4's `hash_moe`, is refused. `profiler/core/stack.py` owns those rules and **both** the profiler
 and the simulator import it — the profiler to decide how many layers to
 instantiate, the simulator to decide which block each layer emits. Two
 implementations would drift, and the rules disagree on the off-by-one in
@@ -384,11 +386,13 @@ tell is the per-TP `block_size` the run logs: on a hybrid it should be the
 *same* at every degree, since both pages scale together. The model's full `config.json` (read from
 `configs/model/<org>/<name>.json`, or auto-fetched from the HF Hub on first run)
 is written to a tmpdir at spin-up so vLLM never needs Hub access.
-When reducing `num_hidden_layers`, retain the first N entries of an explicit
-`layer_types` list, in flat and nested text configurations. Validate that N is a
-positive integer within that list; retain the original model config unchanged.
-If `hf_overrides` explicitly supplies `layer_types`, slice that override too:
-vLLM applies it again after reading the materialized config.
+When reducing `num_hidden_layers`, retain the first N entries of each explicit
+per-layer schedule (`stack.PER_LAYER_SCHEDULES`: `layer_types` and
+`mlp_layer_types`), in flat and nested text configurations; Beam's config class
+refuses either list at any other length. Validate that N is a positive integer
+within each list; retain the original model config unchanged. If
+`hf_overrides` explicitly supplies a schedule, slice that override too: vLLM
+applies it again after reading the materialized config.
 
 Attribution: the original layerwise-profile methodology (worker-extension hooks
 and single-GPU TP emulation via `hf_overrides`) is

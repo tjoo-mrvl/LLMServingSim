@@ -35,7 +35,7 @@ configuration through a temporary model directory during profiling:
 | `num_local_experts` or `num_experts` or `n_routed_experts`, `num_experts_per_tok` / `num_experts_per_token` / `moe_k`, `moe_intermediate_size` | MoE count, top-k and expert width. Declared top-k aliases must be positive integers and agree |
 | `n_group`, `topk_group` | Group-limited expert routing (DeepSeek-V3/V3.2, GLM). Restricts a token's experts to `topk_group` of `n_group` groups, which narrows the EP ranks it reaches |
 | `layer_types`, `full_attention_interval` | Which layers are linear attention vs full attention on a hybrid stack |
-| `first_k_dense_replace`, `decoder_sparse_step`, `moe_layer_freq`, `mlp_only_layers` | Which layers run MoE vs a dense MLP. The rules disagree on the off-by-one between vendors — `profiler/core/stack.py` owns them |
+| `mlp_layer_types`, `first_k_dense_replace`, `decoder_sparse_step`, `moe_layer_freq`, `mlp_only_layers` | Which layers run MoE vs a dense MLP. A declared `mlp_layer_types` (`dense` / `sparse` per layer, as Beam ships) wins; the other rules disagree on the off-by-one between vendors — `profiler/core/stack.py` owns them |
 | `sparse_attention_config`, `index_topk`, `index_topk_pattern`, `index_topk_freq` | Which layers run a sparse-attention selection branch |
 | `linear_num_key_heads`, `linear_num_value_heads`, `linear_key_head_dim`, `linear_value_head_dim`, `linear_conv_kernel_dim` | Gated-DeltaNet state shape. It is per **sequence**, not per token, so it bounds concurrency |
 | `mamba_cache_dtype`, `mamba_ssm_dtype` | Conv and recurrent state dtypes. `auto` on the conv means the weight dtype; `auto` on the recurrent one means the **conv** dtype, not the weight dtype |

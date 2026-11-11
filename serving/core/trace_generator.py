@@ -1927,8 +1927,9 @@ def _layer_spec(perf_db, layer_num):
     """The block composition of one decoder layer, from the checkpoint.
 
     Which block a layer runs is a property of the *checkpoint*, never of the
-    yaml: ``layer_types`` decides the attention, ``first_k_dense_replace`` /
-    ``decoder_sparse_step`` / ``moe_layer_freq`` the MLP, and
+    yaml: ``layer_types`` decides the attention, ``mlp_layer_types`` /
+    ``first_k_dense_replace`` / ``decoder_sparse_step`` / ``moe_layer_freq``
+    the MLP, and
     ``sparse_attention_freq`` / ``index_topk_pattern`` the sparse flag. See
     ``profiler/core/stack.py``, which the profiler reads for the same answer.
     """

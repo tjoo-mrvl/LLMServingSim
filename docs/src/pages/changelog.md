@@ -205,6 +205,19 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   null. See
   [Bench CLI → Memory metadata](https://llmservingsim.ai/docs/reference/bench-cli#memory-metadata).
 
+- The layer-stack resolver reads a declared `mlp_layer_types` list, as vLLM
+  0.33's Beam model does. `dense` is a dense MLP and `sparse` the MoE block, and
+  the list wins over `first_k_dense_replace`, `decoder_sparse_step` and
+  `moe_layer_freq`. Any other value is refused, such as DeepSeek-V4's `hash_moe`,
+  which names a different block. A profiling prefix keeps the first N entries
+  of `mlp_layer_types` as it does for `layer_types`, including an explicit
+  `hf_overrides` value, because Beam's config class refuses either list at any
+  other length. On Beam's published config the resolver gives 3 dense and 49
+  MoE layers, and 6 layers reach every block type. No shipped model config
+  declares the list, so every existing stack and prefix resolves as before and
+  no regression clock moves. See
+  [Model config → Per-layer stack fields](https://llmservingsim.ai/docs/reference/model-config#per-layer-stack-fields).
+
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch
   reserve that grows with the row count must fit, and a point that does not now
