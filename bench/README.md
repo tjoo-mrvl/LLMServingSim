@@ -271,8 +271,9 @@ device time. Consecutive records are `elapsed_ms` plus a nearly constant
 scheduling and output-processing time apart (2.2 ms on average for Qwen3-1.7B on
 an A10G). `--record-steps` on or off moved the wall time of a fixed greedy
 load by less than its run-to-run spread (27.7 to 28.0 s, two runs each). `bench
-serve` depends on vLLM's launcher modules (`vllm.entrypoints.launchers`), which
-are internal to 0.31.
+serve` depends on vLLM's internal API-server modules (`vllm.entrypoints.launchers`;
+0.33 moved the serve-argument helpers to `vllm.entrypoints.common`), which move
+between releases. It runs on 0.31 and 0.33.
 
 ### Run BFCL and OSWorld against it: `bench/harness`
 

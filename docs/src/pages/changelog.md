@@ -175,14 +175,18 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   `vllm==0.33.0`, each with the `nvidia-nccl-cu13==2.30.7` pin its Torch
   requires. `VLLM_CONTAINER_NAME` and `VLLM_VENV` keep the two versions apart,
   any other version is refused, and the default 0.31.0 command is unchanged.
-  The profiler and bench run the same code on both versions and check which
-  vLLM interface is present, not the version number. The bench disables only
-  the compiler passes vLLM still declares (0.33 removed `fuse_gemm_comms`). The
-  attention warm-up check reads the metadata argument whether it is passed by
-  name or by position. Native expert regions select FP8 backends inside vLLM's
-  config context. Checked on an A10G with a reduced DeepSeek-R1: coverage on
-  0.31 is unchanged, an EP2 native MoE slice selects the same Triton experts
-  with matching timings on both versions, and `bench run` completes on 0.33.
+  The profiler, `bench run` and `bench serve` run the same code on both versions
+  and check which vLLM interface is present, not the version number. The bench
+  disables only the compiler passes vLLM still declares (0.33 removed
+  `fuse_gemm_comms`). `bench serve` takes vLLM's serve-argument helpers from
+  wherever the installed version keeps them (0.33 moved them). The attention
+  warm-up check reads the metadata argument whether it is passed by name or by
+  position. Native expert regions select FP8 backends inside vLLM's config
+  context. Checked on an A10G with a reduced DeepSeek-R1: coverage on 0.31 is
+  unchanged, an EP2 native MoE slice selects the same Triton experts with
+  matching timings on both versions, and `bench run` completes on 0.33. With
+  Qwen3-1.7B, `bench serve` records a chat call and every startup record on
+  both versions.
   DP>1 native MoE components, the fused-router live MoE adapter, the gated
   DeltaNet/KDA warm-up check and FlashInfer's Hopper sparse-MLA cache still need
   0.31.0, and other catalogs and backends are unchecked on 0.33. See

@@ -23,8 +23,9 @@ Output directory::
     steps.jsonl         with --record-steps: every engine step
     meta.json           written last, when the server has stopped
 
-Built on vLLM's ``vllm.entrypoints.launchers`` modules, which are internal to
-0.31 and move between releases, like the profiler's hooks.
+Built on vLLM's internal API-server modules (``vllm.entrypoints.launchers``, and
+the serve-argument helpers that 0.33 moved to ``vllm.entrypoints.common``), which
+move between releases, like the profiler's hooks. It runs on 0.31 and 0.33.
 """
 
 from __future__ import annotations
@@ -55,12 +56,28 @@ _OUTPUTS = (CALLS_FILE, REQUESTS_FILE, STEPS_FILE, "engine_start.json", "meta.js
             "timeseries.csv")
 
 
+def _serve_cli_args():
+    """vLLM's serve-argument module, from wherever the installed vLLM keeps it.
+
+    0.31 has ``make_arg_parser`` and ``validate_parsed_serve_args`` in
+    ``vllm.entrypoints.launchers.cli_args``; 0.33 moved both to
+    ``vllm.entrypoints.common.cli_args``. Only the new module's absence falls
+    back, so any other import failure still surfaces.
+    """
+    try:
+        from vllm.entrypoints.common import cli_args
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("vllm.entrypoints.common", "vllm.entrypoints.common.cli_args"):
+            raise
+        from vllm.entrypoints.launchers import cli_args
+    return cli_args
+
+
 def build_parser():
     """vLLM's serve parser, plus the bench flags. Needs vLLM, so it is built lazily."""
-    from vllm.entrypoints.launchers.cli_args import make_arg_parser
     from vllm.utils.argparse_utils import FlexibleArgumentParser
 
-    parser = make_arg_parser(FlexibleArgumentParser(
+    parser = _serve_cli_args().make_arg_parser(FlexibleArgumentParser(
         prog="bench serve",
         description="Serve a model with vLLM's OpenAI server and record every call. "
                     "Takes vLLM's serve flags, plus the bench flags at the end.",
@@ -84,7 +101,7 @@ def build_parser():
 
 
 def main(argv: list[str]) -> int:
-    from vllm.entrypoints.launchers.cli_args import validate_parsed_serve_args
+    validate_parsed_serve_args = _serve_cli_args().validate_parsed_serve_args
 
     parser = build_parser()
     args = parser.parse_args(argv)

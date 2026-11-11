@@ -249,8 +249,8 @@ VLLM_VERSION=0.33.0 VLLM_VENV=.venv-vllm033 ./scripts/install-vllm.sh
 source .venv-vllm033/bin/activate
 ```
 
-The profiler and bench use the same code on both versions. They check which
-vLLM interface is present, not the version number. Four paths still use
+The profiler, `bench run` and `bench serve` use the same code on both versions.
+They check which vLLM interface is present, not the version number. Four paths still use
 interfaces that 0.33 changed or removed, so they fail on 0.33. Use 0.31.0 for
 the models that need them:
 

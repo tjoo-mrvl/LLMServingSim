@@ -496,7 +496,10 @@ every catalog/backend or remeasure the historical bundles. Every symbol under
 the profiler and bench keep one code path by checking for the interface, never
 the version string (bench's declared `PassConfig` fields, the attention builder
 signature bound with `inspect.signature`, a NoDPEP prepare/finalize object in
-`NativeExpertRegion`, MoE backend selection inside `set_current_vllm_config`).
+`NativeExpertRegion`, MoE backend selection inside `set_current_vllm_config`,
+and `bench serve`'s argument helpers from `vllm.entrypoints.common.cli_args`
+where it exists, else `vllm.entrypoints.launchers.cli_args`; only that module's
+absence falls back).
 DP>1 native MoE finalize, fused-router live replay, the GDN/KDA warm-up metadata
 check and dummy cache pages for `FLASHINFER_MLA_SPARSE_SM90` (the only backend
 with `get_kv_cache_shape`, read through the removed `storage_block_size`) still
@@ -3284,7 +3287,8 @@ backend selection, routing or scheduling for a real checkpoint.
 
 `python -m bench serve` is the capture for harnesses that cannot be replayed from a file
 (BFCL, OSWorld: each request depends on the last answer). It takes vLLM's own `serve`
-flags (`vllm.entrypoints.launchers.cli_args.make_arg_parser`, internal to 0.31) plus
+flags (vLLM's internal `make_arg_parser`, in `launchers.cli_args` on 0.31 and
+`common.cli_args` on 0.33, resolved by `_serve_cli_args`) plus
 `--output-dir`, `--tick-seconds` and `--record-steps`, builds the engine `bench run`
 builds (`_bench_compilation_config`, the same worker extension, stat logger,
 `ReadyResponseCapture`, `execution`, `kernels` and `memory` records, defaults `--seed 42` and

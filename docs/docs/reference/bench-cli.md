@@ -358,8 +358,10 @@ and tokens, `elapsed_ms`) with the running/waiting/KV state at that step.
 `elapsed_ms` is how long the engine core waited for the step's model result: it
 leaves out scheduling and output processing, and with async scheduling it can be
 shorter than the batch's device time. On a fixed load, `--record-steps` on or off
-changed the wall time by less than the run-to-run spread. `bench serve` depends on vLLM's `vllm.entrypoints.launchers`
-modules, which are internal to 0.31 and move between releases.
+changed the wall time by less than the run-to-run spread. `bench serve` depends on
+vLLM's internal API-server modules (`vllm.entrypoints.launchers`; 0.33 moved the
+serve-argument helpers to `vllm.entrypoints.common`), which move between releases.
+It runs on 0.31 and 0.33.
 
 ## Harness launchers: `bench.harness`
 
