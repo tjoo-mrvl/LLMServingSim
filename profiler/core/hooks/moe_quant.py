@@ -14,7 +14,9 @@ checkpoint layout, their fp32 values for the output check, the contract
 fields and the DP1 prepare step. For a rebuilt shared expert it also says
 which linear quant methods are admitted and how their checkpoint is seeded
 and loaded. A routed method no format matches keeps the live path; adding a
-format is one class in ``FORMATS``.
+format is one class in ``FORMATS``. Two methods may share an oracle with
+different keys: block FP8 (``Fp8MoEMethod``) and compressed-tensors per-channel
+FP8 (``CompressedTensorsW8A8Fp8MoEMethod``) both call ``oracle/fp8.py``.
 """
 from dataclasses import dataclass
 
@@ -64,6 +66,24 @@ class Fp8Scales:
     def clone(self):
         return Fp8Scales(self.w13.clone(), self.w2.clone(), self.weight_block_size,
                          self.checkpoint_serialized)
+
+    def nbytes(self):
+        return sum(t.numel() * t.element_size() for t in (self.w13, self.w2))
+
+
+@dataclass
+class Fp8ChannelScales:
+    """The per-output-channel scales of compressed-tensors FP8 expert weights.
+
+    ``w13`` / ``w2`` are vLLM's ``weight_scale`` tensors: one float32
+    dequantization multiplier per weight row, ``[experts, rows, 1]`` as
+    ``CompressedTensorsW8A8Fp8MoEMethod.create_weights`` allocates them.
+    """
+    w13: object
+    w2: object
+
+    def clone(self):
+        return Fp8ChannelScales(self.w13.clone(), self.w2.clone())
 
     def nbytes(self):
         return sum(t.numel() * t.element_size() for t in (self.w13, self.w2))
@@ -275,9 +295,12 @@ class Fp8Experts(UnquantizedExperts):
                                   activation_key=kFp8Dynamic128Sym)
 
     def convert(self, backend, config, weights, selection):
+        return self._convert(backend, config, weights, list(weights.scales.weight_block_size))
+
+    def _convert(self, backend, config, weights, weight_block_size):
         from vllm.model_executor.layers.fused_moe.oracle.fp8 import convert_to_fp8_moe_kernel_format
 
-        layer = self._layer_view(config, weights.scales.weight_block_size)
+        layer = self._layer_view(config, weight_block_size)
         try:
             w13, w2, w13_scale, w2_scale = convert_to_fp8_moe_kernel_format(
                 backend, layer, weights.w13, weights.w2, weights.scales.w13, weights.scales.w2,
@@ -292,6 +315,9 @@ class Fp8Experts(UnquantizedExperts):
     def _layer_view(config, weight_block_size):
         """The ``RoutedExperts`` state vLLM's FP8 weight conversion reads.
 
+        ``weight_block_size`` is the block list, or None for per-channel
+        scales, as ``CompressedTensorsW8A8Fp8MoEMethod.create_weights`` sets it.
+
         Conversion for a backend that needs more raises ``AttributeError``,
         which ``convert`` reports as an unadmitted backend instead of guessing
         the missing state.
@@ -300,7 +326,7 @@ class Fp8Experts(UnquantizedExperts):
 
         layer = torch.nn.Module()
         layer.moe_config = config
-        layer.weight_block_size = list(weight_block_size)
+        layer.weight_block_size = weight_block_size
         layer.activation = config.activation
         layer.local_num_experts = config.num_local_experts
         layer.global_num_experts = config.num_experts
@@ -395,7 +421,124 @@ class Fp8Experts(UnquantizedExperts):
         return self._dequantize(weight, scale, linear.weight_block_size)
 
 
-FORMATS = (UnquantizedExperts, Fp8Experts)
+class CompressedTensorsFp8Experts(Fp8Experts):
+    """vLLM's ``CompressedTensorsW8A8Fp8MoEMethod`` experts: per-channel weight
+    scales and dynamic per-token activations only.
+
+    The same FP8 oracle as ``Fp8Experts``, called with the keys and flags this
+    method passes: weight ``kFp8StaticChannelSym``, activation
+    ``kFp8DynamicTokenSym``, vLLM CUTLASS allowed, per-token activation and
+    per-output-channel weight scales in the quantization config, no block
+    shape. Prepare, the DP1 boundary and the input check are ``Fp8Experts``'.
+    No linear method matches: a compressed-tensors shared expert is not
+    admitted (``moe_shared_expert``).
+    """
+    name = 'compressed-tensors-w8a8-fp8'
+
+    def __init__(self, vllm_config, quant_method=None):
+        # Not Fp8Experts': its scale_fmt (ue8m0) is the fp8 method's; these
+        # scales are plain float32.
+        UnquantizedExperts.__init__(self, vllm_config, quant_method)
+
+    @staticmethod
+    def matches(quant_method):
+        from vllm.model_executor.layers.quantization.compressed_tensors.compressed_tensors_moe.\
+            compressed_tensors_moe_w8a8_fp8 import CompressedTensorsW8A8Fp8MoEMethod
+        return isinstance(quant_method, CompressedTensorsW8A8Fp8MoEMethod)
+
+    @staticmethod
+    def matches_linear(quant_method):
+        return False
+
+    def admit(self, target):
+        from compressed_tensors.quantization import QuantizationStrategy
+        from vllm.platforms import current_platform
+
+        method = self.method
+        if (method.weight_quant.strategy != QuantizationStrategy.CHANNEL
+                or method.input_quant.strategy != QuantizationStrategy.TOKEN
+                or not method.input_quant.dynamic):
+            raise NotImplementedError("compressed-tensors FP8 experts need per-channel weights and "
+                                      "dynamic per-token activations; per-tensor and block schemes "
+                                      "are not admitted")
+        if current_platform.is_fp8_fnuz():
+            raise NotImplementedError("compressed-tensors FP8 experts on an FNUZ platform are "
+                                      "converted by vLLM's loader, which this region does not run")
+        if target.dp > 1:
+            raise NotImplementedError("FP8 experts at DP > 1 quantize before the dispatch "
+                                      "all-gather, which this expert region does not time")
+
+    def checkpoint(self, w13, w2, shards):
+        """Seeded weights in the compressed-tensors per-channel FP8 layout.
+
+        Every weight row (output channel) gets the scale ``amax / 448`` the
+        checkpoint carries, written by vLLM's ``per_block_cast_to_fp8`` with a
+        one-row block spanning all columns. Gate and up rows have their own
+        scales either way, so ``shards`` changes nothing. Experts are cast one
+        at a time to bound the temporary memory.
+        """
+        import torch
+        from vllm.utils.deep_gemm import per_block_cast_to_fp8
+
+        def cast_all(weights):
+            values, scales = zip(*(per_block_cast_to_fp8(w, [1, w.shape[-1]]) for w in weights))
+            return torch.stack(values), torch.stack(scales)
+
+        q13, s13 = cast_all(w13)
+        q2, s2 = cast_all(w2)
+        return ExpertWeights(q13, q2, Fp8ChannelScales(s13, s2))
+
+    # vLLM's three oracle steps (fused_moe/oracle/fp8.py), keyed and flagged
+    # exactly as CompressedTensorsW8A8Fp8MoEMethod calls them.
+    def select_backend(self, config, weights):
+        from vllm.model_executor.layers.fused_moe.oracle.fp8 import select_fp8_moe_backend
+        from vllm.model_executor.layers.quantization.utils.quant_utils import (
+            kFp8DynamicTokenSym, kFp8StaticChannelSym)
+
+        backend, cls = select_fp8_moe_backend(config=config, weight_key=kFp8StaticChannelSym,
+                                              activation_key=kFp8DynamicTokenSym,
+                                              allow_vllm_cutlass=True)
+        return backend, cls, dict(weight_key=kFp8StaticChannelSym,
+                                  activation_key=kFp8DynamicTokenSym)
+
+    def convert(self, backend, config, weights, selection):
+        # create_weights sets weight_block_size to None for per-channel scales.
+        return self._convert(backend, config, weights, None)
+
+    def quant_config(self, backend, kernel_scales, selection):
+        from vllm.model_executor.layers.fused_moe.oracle.fp8 import make_fp8_moe_quant_config
+        w13_scale, w2_scale, layer = kernel_scales
+        return make_fp8_moe_quant_config(
+            fp8_backend=backend, w1_scale=w13_scale, w2_scale=w2_scale,
+            a1_scale=None, a2_scale=None, per_act_token_quant=True, per_out_ch_quant=True,
+            block_shape=None, layer=layer)
+
+    def contract(self, weights, backend, selection, experts):
+        # As Fp8Experts', with the per-channel scheme in place of block fields.
+        return dict(
+            quantization=dict(method=self.name, weight_strategy='channel',
+                              activation_strategy='token',
+                              weight_key=str(selection['weight_key']),
+                              activation_key=str(selection['activation_key']),
+                              scale_layout='per_output_channel_weight_scale'),
+            input_quantization=("experts" if experts.expects_unquantized_inputs else "prepare"),
+            prepare_finalize="vllm.model_executor.layers.fused_moe.prepare_finalize."
+                             "no_dp_ep.MoEPrepareAndFinalizeNoDPEPModular",
+            excluded=["gate_routing", "collectives", "finalize", "shared_experts", "cpu_time"])
+
+    def recipe(self):
+        return dict(values='seeded_randn_0.01', quantization='per_output_channel_cast_to_fp8',
+                    scale_format='float32',
+                    output_check=dict(reference='fp32_dequantized_local_experts',
+                                      relative_frobenius_tolerance=self.output_tolerance))
+
+    def dense_expert(self, weights, expert, shards):
+        scales = weights.scales
+        return (weights.w13[expert].float() * scales.w13[expert],
+                weights.w2[expert].float() * scales.w2[expert])
+
+
+FORMATS = (UnquantizedExperts, Fp8Experts, CompressedTensorsFp8Experts)
 
 
 def expert_format(quant_method, vllm_config):

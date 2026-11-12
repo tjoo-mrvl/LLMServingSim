@@ -251,10 +251,35 @@ preparations, because the input quantization is already inside the timed
 `experts` with `identity`, and `prepare` with `timed_input_quantization`.
 Serving refuses quantized tables at DP > 1.
 
+### Compressed-tensors per-channel FP8
+
+A compressed-tensors checkpoint with FP8 weights scaled per output channel and
+activations quantized dynamically per token, such as Beam-1.0-501B-A23B-FP8,
+gives its experts vLLM's `CompressedTensorsW8A8Fp8MoEMethod`. An EP > 1 target
+measures them on the modular path in the same way, with three differences, all
+taken from that method:
+
+- **Weights.** One float32 scale per weight row, `amax / 448`, stored as
+  `[experts, rows, 1]`. The same seeded values are cast by vLLM's
+  `per_block_cast_to_fp8` with a one-row block spanning all columns.
+- **Kernel.** vLLM's FP8 oracle is called with weight key
+  `kFp8StaticChannelSym`, activation key `kFp8DynamicTokenSym` and vLLM CUTLASS
+  allowed, and the quantization config with per-token activation and
+  per-output-channel weight scales and no block shape. With the Beam recipe's
+  `--moe-backend triton` on Hopper the oracle selects `TritonExperts`.
+- **Contract.** `quantization.method` is `compressed-tensors-w8a8-fp8`, with
+  `weight_strategy: channel` and `activation_strategy: token`; serving accepts
+  both DP1 preparations for it, as for block FP8.
+
+Per-tensor and block compressed-tensors schemes, AMD's FNUZ FP8 and DP > 1 are
+refused. No linear method is admitted for this format, so a compressed-tensors
+shared expert is refused too.
+
 ### Expert formats
 
 Each format the modular path supports is one class in
-`profiler/core/hooks/moe_quant.py`: unquantized and FP8 today. A format mirrors
+`profiler/core/hooks/moe_quant.py`: unquantized, block FP8 and compressed-tensors
+per-channel FP8 today. A format mirrors
 vLLM 0.31's own per-format steps in `fused_moe/oracle/` (select the backend,
 convert the checkpoint layout, build the quantization config) and supplies the
 seeded checkpoint, its fp32 dequantization for the output check, its contract

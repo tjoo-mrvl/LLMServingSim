@@ -32,6 +32,8 @@ _DP1_PREPARE = {
     (None, None): 'identity',
     ('fp8', 'experts'): 'identity',
     ('fp8', 'prepare'): 'timed_input_quantization',
+    ('compressed-tensors-w8a8-fp8', 'experts'): 'identity',
+    ('compressed-tensors-w8a8-fp8', 'prepare'): 'timed_input_quantization',
 }
 
 

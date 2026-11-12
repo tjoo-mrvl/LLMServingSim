@@ -186,7 +186,8 @@ ordinary category slices and skew-only acquisition do not acquire components.
 Modular DP1 measures gate/routing and experts, verifying identity preparation and
 aliased no-op finalization instead of adding a copy. FP8 experts of an EP > 1
 target also take the modular path: seeded weights in the checkpoint's FP8 block
-layout, the backend vLLM selects for that target, a one-time fp32 output check
+or compressed-tensors per-channel layout, the backend vLLM selects for that
+target, a one-time fp32 output check
 and the DP1 input quantization timed inside `experts`
 ([details](../docs/docs/profiler/native-moe-components.md#fp8-experts-on-the-modular-path)).
 Each expert format is one class in `core/hooks/moe_quant.py`, chosen by the

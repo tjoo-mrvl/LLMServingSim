@@ -2740,7 +2740,7 @@ refused. Serving loads both preparations; the label must match
 Quantized tables at DP>1 are refused.
 
 Expert formats live in `profiler/core/hooks/moe_quant.py`, one class per format
-(`UnquantizedExperts`, `Fp8Experts`), each mirroring vLLM 0.31's per-format oracle
+(`UnquantizedExperts`, `Fp8Experts`, `CompressedTensorsFp8Experts`), each mirroring vLLM 0.31's per-format oracle
 steps (`select_<fmt>_moe_backend`, `convert_to_<fmt>_moe_kernel_format`,
 `make_<fmt>_moe_quant_config`) plus checkpoint seeding, the fp32 dequantization
 for the output check, contract fields, the DP1 prepare and, for a rebuilt shared
@@ -2753,6 +2753,13 @@ experts take the unquantized modular path. The FP8 dtype is
 `current_platform.fp8_dtype()`, as vLLM's `per_block_cast_to_fp8` writes it. Add a
 format (DeepSeek-V4's MXFP4 experts) as one class in `FORMATS` plus its
 `_DP1_PREPARE` rows; a method no format matches keeps the live path.
+`CompressedTensorsFp8Experts` (`compressed-tensors-w8a8-fp8`, Beam) mirrors
+`CompressedTensorsW8A8Fp8MoEMethod`: per-output-channel weight scales
+`[experts, rows, 1]` seeded by `per_block_cast_to_fp8` with a `[1, columns]`
+block, the FP8 oracle with `kFp8StaticChannelSym` / `kFp8DynamicTokenSym` and
+`allow_vllm_cutlass=True`, and a quantization config with per-token activation
+and per-output-channel scales. Only that channel/token scheme is admitted, and
+no linear method, so its shared experts are refused.
 
 The profiler's `--moe-backend` (`ProfileArgs.moe_backend`) is vLLM's own
 `KernelConfig.moe_backend`, passed by `fuse_engine_kwargs` to every engine,

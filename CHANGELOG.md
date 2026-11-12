@@ -306,6 +306,26 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   600 GB/s at one token. See
   [Adding a model architecture](https://llmservingsim.ai/docs/profiler/adding-model-architecture#when-you-need-a-new-yaml).
 
+- Native MoE components measure compressed-tensors FP8 experts with per-channel
+  weight scales and dynamic per-token activations, the scheme Beam-1.0-501B-A23B-FP8
+  ships, on the modular path of an EP > 1 target, as block FP8 already was. The new
+  format, `compressed-tensors-w8a8-fp8`, mirrors vLLM's
+  `CompressedTensorsW8A8Fp8MoEMethod`: seeded weights get one `amax / 448` scale
+  per output row, written by vLLM's `per_block_cast_to_fp8` with a one-row block;
+  vLLM's FP8 oracle selects the kernel with the per-channel weight and per-token
+  activation keys and vLLM CUTLASS allowed; and the quantization config carries
+  per-token and per-channel scales. The one-time fp32 output check and the timed
+  DP1 input quantization work as for block FP8, and serving accepts both DP1
+  preparations for the new format. Per-tensor and block compressed-tensors
+  schemes, FP8 at DP > 1 and compressed-tensors shared experts are refused.
+  Checked on an A10G without an engine, under vLLM 0.31 and 0.33: the seeded
+  scales follow the rule exactly and dequantize to within 2.5% of the seeded
+  values; vLLM's quantization config builder, given the format's scales,
+  produces per-token, per-channel FP8 with no block shape; and block FP8 keeps
+  its layer state and configuration. The A10G cannot run FP8 expert kernels, so
+  the format first runs a kernel on Hopper. See
+  [Native MoE components → Compressed-tensors per-channel FP8](https://llmservingsim.ai/docs/profiler/native-moe-components#compressed-tensors-per-channel-fp8).
+
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch
   reserve that grows with the row count must fit, and a point that does not now
