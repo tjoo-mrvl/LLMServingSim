@@ -288,6 +288,24 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   blocks, and the run resumed its own table and refused the prefix engine's. See
   [Adding a model architecture → One layer per attention type](https://llmservingsim.ai/docs/profiler/adding-model-architecture#one-layer-per-attention-type).
 
+- Beam-1.0 can be profiled on vLLM 0.33: a catalog, `profiler/models/beam.yaml`,
+  and two model configs, `reflection/Beam-1.0-501B-A23B-FP8` (the checkpoint's
+  `config.json` unchanged) and `reflection/Beam-1.0-6L16E`, a reduced BF16 Beam
+  (6 layers, 16 experts) for rehearsing on one 24 GB GPU. Beam launches most
+  per-layer work from Triton functions, not modules, so the catalog binds the
+  Q/K norm with RoPE or SSMax, the attention output gate, the dense MLP's
+  SiLU-and-multiply, layer 0's input norm and the logit softcap as callables,
+  and the per-layer sandwich norms as methods of `BeamDecoderLayer`. The
+  sliding-window and full-attention kernels are separate typed entries, timed
+  on a one-per-type engine. `python -m serving` cannot run Beam yet. Checked
+  on an A10G with the reduced config: `profiler coverage` binds 99.6–99.8% of
+  each regime's CUDA time, the rest being the model runner's unscoped input
+  preparation; every entry's calls per forward match vLLM's source; and a dense
+  and per-sequence slice publishes the same per-call values as coverage, with
+  the projections and `lm_head` reading their weights at 74–84% of the card's
+  600 GB/s at one token. See
+  [Adding a model architecture](https://llmservingsim.ai/docs/profiler/adding-model-architecture#when-you-need-a-new-yaml).
+
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch
   reserve that grows with the row count must fit, and a point that does not now

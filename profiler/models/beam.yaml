@@ -1,0 +1,147 @@
+# Beam family — class catalog (sliding-window + full attention, sandwich norms,
+# grouped sigmoid MoE).
+#
+# Covers ``BeamForCausalLM`` (``model_type: beam``): Beam-1.0-501B-A23B and the
+# reduced ``Beam-1.0-6L16E`` test checkpoint. vLLM serves it from
+# ``vllm/models/beam/nvidia/`` (0.33 and later), so this catalog does not bind
+# on 0.31.
+#
+# The stack is heterogeneous on two axes, both read from the checkpoint:
+# ``layer_types`` (``sliding_attention`` with RoPE and a 512-token window, or
+# ``full_attention`` without RoPE but with SSMax query scaling) and
+# ``mlp_layer_types`` (``dense`` or ``sparse``, which ``stack.py`` maps to
+# ``blocks.mlp.dense`` / ``moe``). The 501B checkpoint runs 43 sliding and 9 full
+# layers (every sixth), 3 dense and 49 MoE.
+#
+# What a live profile tree shows, and why the bindings look the way they do:
+#
+#  * **Both attention types run the same classes at the same shapes.** Only
+#    ``Attention``'s window differs, and the kernels are not interchangeable: a
+#    windowed decode costs 2-6x a full one inside the window on FlashAttention 2
+#    and stays flat beyond it. ``sliding_attention`` and ``attention`` therefore
+#    bind ``Attention`` once each with a ``layer_type`` (adding-model-
+#    architecture, "Layer-typed entries"), and ``attention_stack: one_per_type``
+#    times both in a two-layer engine instead of the six-layer prefix that first
+#    reaches a full-attention layer.
+#  * **Most per-layer work is launched by functions, not modules.** The Q/K
+#    norm with RoPE or SSMax (``beam_qk_norm_rope``), the attention output gate
+#    (``beam_output_gate``), the dense MLP's SiLU-and-multiply
+#    (``beam_silu_mul``), layer 0's input norm (``beam_rms_norm``) and the logit
+#    softcap (``beam_softcap_logits``) are Triton kernels called from the
+#    model's ``forward``. ``q_norm`` / ``k_norm`` / ``input_layernorm`` are
+#    ``RMSNorm`` modules that only hold weights and never become profile nodes.
+#    Each function is bound as a ``callable`` on the module that calls it, since
+#    that module's globals are what the call looks up.
+#  * **The sandwich norms are stored per layer as attributes.**
+#    ``BeamDecoderLayer.attention_boundary`` and ``mlp_boundary`` hold
+#    ``beam_norm_residual_norm``: post-norm, scaled residual add and the next
+#    pre-norm in one kernel. ``mlp_boundary`` also applies the next layer's
+#    input norm, and on the last layer the final norm, so neither of those has
+#    an entry of its own; only layer 0's input norm runs separately
+#    (``input_norm``, once per forward, hence ``normalization: invocations``).
+#  * **At TP > 1 vLLM fuses the all-reduce into the boundary**
+#    (``beam_allreduce_norm_residual_norm``) on Hopper or Blackwell at TP 2, 4
+#    or 8 with FlashInfer and NVLink multicast: o_proj and down_proj skip their
+#    own reduction. The profiler measures the TP1 boundary and ``o_proj`` /
+#    ``down_proj`` keep the ordinary separate TP AllReduce, so the fused kernel
+#    is not modelled.
+#  * **The KV write moves with the cache dtype.** With FlashAttention or
+#    FlashInfer and a BF16 cache, ``beam_qk_norm_rope`` writes K/V into the
+#    cache itself and ``Attention`` reads it; with an FP8 cache ``Attention``
+#    writes it. A bundle measures both categories at one cache dtype, so each
+#    side is consistent with the other.
+#  * Blackwell (SM100) BF16 checkpoints replace ``qkv_gate_proj`` with a packed
+#    low-latency GEMM outside the module, and ``num_key_value_heads < TP``
+#    splits it into ``qkv_proj`` + ``output_gate_proj``. Neither applies to the
+#    FP8 checkpoint at TP <= 8 on Hopper, and neither is bound here.
+#
+# Canonical layer names mirror vLLM's attribute names. Re-derive the bindings
+# with ``python -m profiler coverage`` on the vLLM version being profiled.
+
+attention_stack: one_per_type
+
+blocks:
+  attn:
+    sliding_attention:
+      pre_attn:  [qkv_gate_proj, qk_norm_rope, sliding_attention]
+      post_attn: [output_gate, o_proj, attn_boundary_norm]
+    full_attention:
+      pre_attn:  [qkv_gate_proj, qk_norm_rope, attention]
+      post_attn: [output_gate, o_proj, attn_boundary_norm]
+  mlp:
+    dense: [gate_up_proj, act_fn, down_proj, mlp_boundary_norm]
+    moe:   [moe, mlp_boundary_norm]
+shared:
+  prologue:  [embedding, input_norm]
+  head:      [lm_head, logit_softcap, sampler]
+catalog:
+  dense:
+    embedding:
+      vllm: VocabParallelEmbedding
+    input_norm:
+      # Layer 0 only: every later layer's input norm is folded into the
+      # previous layer's mlp_boundary.
+      callable: {name: input_norm, kind: function, module: vllm.models.beam.nvidia.model, attribute: beam_rms_norm}
+      normalization: invocations
+      tp_stable: true
+    qkv_gate_proj:
+      # Q, K, V and the output gate in one projection.
+      vllm: MergedColumnParallelLinear
+      within: BeamAttention
+    qk_norm_rope:
+      # Per-head Q/K RMSNorm, then RoPE on sliding layers or SSMax on full
+      # ones; walks this rank's heads, so not tp_stable. One untyped entry: the
+      # SSMax form picks larger tiles from 512 tokens and ran at about 0.54x
+      # the RoPE form above 2K-4K tokens on an A10G, but the dense prefix's
+      # 5:1 sliding/full mix against the checkpoint's 43:9 moves the stack
+      # total by about 0.3% of this entry.
+      callable: {name: qk_norm_rope, kind: function, module: vllm.models.beam.nvidia.attention, attribute: beam_qk_norm_rope}
+      normalization: invocations
+    output_gate:
+      callable: {name: output_gate, kind: function, module: vllm.models.beam.nvidia.attention, attribute: beam_output_gate}
+      normalization: invocations
+    o_proj:
+      vllm: RowParallelLinear
+      within: BeamAttention
+    attn_boundary_norm:
+      callable: {name: attn_boundary_norm, kind: method, owner: BeamDecoderLayer, path: attention_boundary}
+      normalization: invocations
+      tp_stable: true
+    gate_up_proj:
+      vllm: MergedColumnParallelLinear
+      within: BeamMLP
+    act_fn:
+      callable: {name: act_fn, kind: function, module: vllm.models.beam.nvidia.moe, attribute: beam_silu_mul}
+      normalization: invocations
+    down_proj:
+      vllm: RowParallelLinear
+      within: BeamMLP
+    mlp_boundary_norm:
+      callable: {name: mlp_boundary_norm, kind: method, owner: BeamDecoderLayer, path: mlp_boundary}
+      normalization: invocations
+      tp_stable: true
+  per_sequence:
+    lm_head:
+      vllm: LogitsProcessor
+    logit_softcap:
+      # Runs on logits LogitsProcessor has already gathered to the full
+      # vocabulary, so the work does not depend on TP.
+      callable: {name: logit_softcap, kind: function, module: vllm.models.beam.nvidia.model, attribute: beam_softcap_logits}
+      normalization: invocations
+      tp_stable: true
+    sampler:
+      vllm: Sampler
+      tp_stable: true
+  attention:
+    sliding_attention:
+      vllm: Attention
+      layer_type: sliding_attention
+    attention:
+      vllm: Attention
+      layer_type: full_attention
+  moe:
+    moe:
+      vllm: BeamSparseMoeBlock
+      # BeamForCausalLM refuses use_sequence_parallel_moe (model.py), so the
+      # wrapper never sequence-shards its input.
+      sequence_parallel: false

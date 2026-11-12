@@ -77,8 +77,11 @@ profiler/                          Python package: python -m profiler
 │   ├── llama.yaml
 │   ├── qwen3.yaml                 Qwen3 dense and MoE
 │   ├── qwen3_5.yaml               Qwen3.5-family hybrid attention
+│   ├── deepseek_v3.yaml           DeepSeek-V3 and R1
 │   ├── deepseek_v32.yaml          DeepSeek-V3.2 and GLM-5
 │   ├── minimax_m3_vl.yaml         MiniMax-M3
+│   ├── kimi_k3.yaml               Kimi-K3 native hybrid/residual profile
+│   ├── beam.yaml                  Beam sliding-window and full attention
 │   ├── mixtral.yaml
 │   └── phimoe.yaml
 ├── power/                         nvidia-smi and IPMI power-logging helpers

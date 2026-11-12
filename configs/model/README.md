@@ -62,6 +62,7 @@ additional normalization, routing or layout fields that ordinary sizing ignores.
 | `zai-org/GLM-5.json` | MoE, **MLA + sparse** | 78 | 6144 | 64 | 64 | 256E / top-8 |
 | `MiniMaxAI/MiniMax-M3.json` | MoE, **block-sparse** | 60 | 6144 | 64 | 4 | 128E / top-4 |
 | `moonshotai/Kimi-K3.json` | MoE, **KDA + MLA + AttnRes** | 93 | 7168 | 96 | MLA latent | 896E / top-16 |
+| `reflection/Beam-1.0-501B-A23B-FP8.json` | MoE, **sliding + full attention** | 52 | 5120 | 48 | 8 | 256E / top-8 |
 
 The hybrid and sparse configurations are not uniform stacks, which is the point of
 `profiler/core/stack.py`:
@@ -73,6 +74,7 @@ The hybrid and sparse configurations are not uniform stacks, which is the point 
 | `GLM-5` | 3 dense MLP + 75 MoE, sparse attention on all 78 | 1 MTP module |
 | `MiniMax-M3` | 3 dense MLP + 57 MoE, sparse attention on 57 | 7 MTP modules |
 | `Kimi-K3` | 69 KDA + 24 MLA; 1 dense MLP + 92 MoE | not admitted by this profiler path |
+| `Beam-1.0-501B-A23B-FP8` | 43 sliding-window (512) + 9 full attention; 3 dense MLP + 49 MoE | none (the separate DFlash2 draft model is not supported) |
 
 DeepSeek-V3.2 and GLM-5 may expose `deepseek_sparse_attention` in native
 `layer_types`. Stack resolution treats it as a cache-dispatch label, mapping it
@@ -100,6 +102,20 @@ See [native Kimi acquisition](../../docs/docs/profiler/output-bundle.md#native-k
 > tower is flattened to top level and `model_type` reads
 > `qwen3_5_text`. Every reader goes through `stack.text_config`, which
 > handles both.
+
+Beam's file is the checkpoint's `config.json` byte for byte. It declares no
+`torch_dtype`, so vLLM resolves BF16 activations; its weights are
+compressed-tensors FP8. vLLM serves Beam from 0.33.0 on
+(`vllm/models/beam/nvidia/`), with `profiler/models/beam.yaml` as its catalog.
+`python -m serving` cannot run Beam yet: it refuses compressed-tensors
+checkpoints at startup.
+
+`reflection/Beam-1.0-6L16E.json` is a reduced BF16 Beam for rehearsing on a
+single 24 GB GPU: the real config with `quantization_config` removed,
+`torch_dtype: bfloat16`, the first 6 layers (5 sliding + 1 full attention,
+3 dense + 3 MoE) and 16 experts, keeping top-8 and the 8/4 expert groups.
+It exercises the catalog and the profiler's sliding-window paths; it says
+nothing about the 501B checkpoint's performance.
 
 The additional `deepseek-ai/DeepSeek-V3.2-Exp-16L64E.json` is a reduced
 diagnostic configuration, not the full checkpoint in the table. Its recorded

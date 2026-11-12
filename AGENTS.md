@@ -289,6 +289,22 @@ Validation: the entry appears only in its own type's attention block, and a
 binding is typed or untyped throughout. A catalog without the field takes the
 untyped path, with unchanged slices and identities.
 
+**Beam (`beam.yaml`, vLLM 0.33+).** Most per-layer kernels are Triton functions
+called from `forward`, and `RMSNorm` modules there only hold weights. Bind each
+function as a `callable` on the module whose globals the call reads (the
+importing module: `beam_qk_norm_rope` on `vllm.models.beam.nvidia.attention`,
+not `attention_ops`), with `normalization: invocations`. The sandwich norms are
+instance attributes holding a function (`BeamDecoderLayer.attention_boundary`,
+`mlp_boundary`), bound with `kind: method`. `mlp_boundary` also applies the next
+layer's input norm, or the final norm on the last layer, so only layer 0's
+`input_norm` runs on its own. `qk_norm_rope` is one untyped entry although its
+SSMax (full) form ran at about 0.54x the RoPE (sliding) form above 2K-4K tokens
+on an A10G: the 6-layer prefix's 5:1 mix against the checkpoint's 43:9 moves the
+stack total by about 0.3% of the entry. At TP > 1 vLLM fuses the all-reduce into
+the boundary norm (`beam_allreduce_norm_residual_norm`). The profiler measures
+the TP1 norm and `o_proj` / `down_proj` keep the ordinary separate AllReduce, so
+the fused kernel is not modelled.
+
 For `deepseek_v32` and `glm_moe_dsa`, normalize the native `layer_types` cache
 label `deepseek_sparse_attention` to the catalog's full-attention block axis.
 Sparse indexer selection remains a separate axis; this normalization changes

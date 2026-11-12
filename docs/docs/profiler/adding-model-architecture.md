@@ -25,6 +25,7 @@ and compare against the bundled architectures:
 | `deepseek_v32`, `glm_moe_dsa` | `deepseek_v32.yaml` | DeepSeek-V3.2, GLM-5 — MLA plus a token-level sparse indexer (`index_topk`); the recorded vLLM 0.28 decomposition shares `deepseek_v2`, not a guarantee of later runtime compatibility |
 | `minimax_m3_vl` | `minimax_m3_vl.yaml` | MiniMax-M3 — block-level sparse attention (top-`k` blocks of `sparse_block_size` tokens) over GQA, non-sparse on the first few layers |
 | `kimi_k3` | `kimi_k3.yaml` | Kimi-K3's native `hybrid-residual` adapter: bounded eager TP/PP/DP/EP1 acquisition with BF16 activations and admitted native expert backends; see the [runtime contract](./output-bundle#native-kimi-acquisition). Skew, MTP and distributed acquisition are outside this contract |
+| `beam` | `beam.yaml` | Beam-1.0 (vLLM 0.33 and later) — sliding-window and full-attention layers with typed attention entries and a one-per-type attention engine, function-launched Triton kernels bound as callables, dense and MoE MLPs from `mlp_layer_types` |
 | `mixtral` | `mixtral.yaml` | `MixtralForCausalLM` (8x7B, 8x22B) |
 | `phimoe` | `phimoe.yaml` | `PhiMoEForCausalLM` (Phi-3.5-MoE) |
 
@@ -510,6 +511,14 @@ attribute in that module, not a dotted path. `owner` is one runtime class name
 relative to each matching live owner. Target fields accept identifiers, not
 wildcards or dunder paths. A function uses only `module`/`attribute`; a method
 uses only `owner`/`path`. Unknown fields and inconsistent declarations fail early.
+
+A call looks a function up in the calling module's globals, so `module` names
+the module that calls it, not the one that defines it. Beam's attention calls
+`beam_qk_norm_rope` after `from .attention_ops import beam_qk_norm_rope`, so
+`beam.yaml` binds it on `vllm.models.beam.nvidia.attention`. A method `path`
+may also end in an instance attribute that holds a plain function: Beam stores
+its sandwich norm as `BeamDecoderLayer.attention_boundary` and binds that with
+`kind: method`, `owner: BeamDecoderLayer`, `path: attention_boundary`.
 
 The nested `callable.within` optionally restricts execution to an active owner
 class or a list of class alternatives; it is distinct from the entry's ordinary
