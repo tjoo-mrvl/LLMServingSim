@@ -145,3 +145,5 @@ catalog:
       # BeamForCausalLM refuses use_sequence_parallel_moe (model.py), so the
       # wrapper never sequence-shards its input.
       sequence_parallel: false
+      # BeamSparseMoeBlock builds GateLinear(params_dtype=torch.float32).
+      router_weight_dtype: float32

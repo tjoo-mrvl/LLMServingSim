@@ -1037,9 +1037,17 @@ def activation_element_bytes(config, fp):
     input and output, a TP collective, a pipeline-stage transfer, an MoE
     dispatch -- is bf16. Unquantized checkpoints are unchanged, since their
     weight and activation dtypes agree.
+
+    A config declaring no floating dtype gets bf16, as vLLM resolves it on
+    Ampere and newer GPUs: it reads the checkpoint's safetensors dtypes next
+    (an FP8 checkpoint with fp32 scales broadcasts to float32), falls back to
+    float32 without them, and downcasts float32 to the platform's first
+    supported dtype (``config/model.py`` ``_resolve_auto_dtype``). Beam-1.0
+    ships such a config; its weight width is no answer, since the tensors
+    between its FP8 layers are bf16.
     """
     from .communication import dtype_bytes
-    return dtype_bytes(config.get('torch_dtype', config.get('dtype')), fp)
+    return dtype_bytes(config.get('torch_dtype') or config.get('dtype') or 'bfloat16', fp)
 
 
 # The weight roles a quantization method can store differently. vLLM picks a
@@ -1082,11 +1090,18 @@ def weight_formats(config):
       absent, picks the routed experts: ``fp4`` is MXFP4, and the linears'
       block scales are then 1-byte e8m0; ``fp8`` is block FP8 with fp32
       scales.
+    - ``quant_method: compressed-tensors`` with FP8 weights scaled per output
+      channel and FP8 activations quantized dynamically per token
+      (``CompressedTensorsW8A8Fp8`` / ``CompressedTensorsW8A8Fp8MoEMethod``):
+      linears and experts are FP8 with one fp32 scale per row, ``[out, 1]``
+      (``create_fp8_scale_parameter``), ``[E, 2I, 1]`` and ``[E, H, 1]``.
+      Its ``ignore`` list may only name modules these roles already leave
+      unquantized (``_check_compressed_tensors_ignore``).
 
     Anything else raises rather than being sized as bf16: another quant method
-    (compressed-tensors, MXFP4, NVFP4, AWQ, GPTQ, ...), NVFP4 V4 experts, or a
-    non-empty ignore list, which names modules by path and cannot be mapped
-    onto these roles.
+    (MXFP4, NVFP4, AWQ, GPTQ, ...), another compressed-tensors scheme, NVFP4
+    V4 experts, or an fp8 ignore list, which names modules by path and cannot
+    be mapped onto these roles.
     """
     from .communication import dtype_bytes
     floating = config.get("torch_dtype") or config.get("dtype")
@@ -1098,10 +1113,16 @@ def weight_formats(config):
     method = quant.get("quant_method") if isinstance(quant, dict) else None
     if not method:
         return {role: unquantized for role in WEIGHT_ROLES}
+    if method == "compressed-tensors":
+        _check_compressed_tensors_fp8(quant)
+        channel = WeightFormat(8, (1, None), 4)
+        return {"linear": channel, "routed_expert": channel,
+                "shared_expert": channel, "unquantized": unquantized}
     if method != "fp8":
         raise ValueError(
             f"Cannot size weights quantized with quant_method={method!r}: only "
-            "unquantized and fp8 (vLLM's Fp8Config) checkpoints are supported")
+            "unquantized, fp8 (vLLM's Fp8Config) and compressed-tensors per-channel "
+            "FP8 checkpoints are supported")
     ignored = quant.get("ignored_layers") or quant.get("modules_to_not_convert")
     if ignored:
         raise ValueError(
@@ -1133,6 +1154,74 @@ def weight_formats(config):
     linear = WeightFormat(8, group, linear_scale_bytes)
     return {"linear": linear, "routed_expert": routed,
             "shared_expert": linear, "unquantized": unquantized}
+
+
+def _check_compressed_tensors_fp8(quant):
+    """Admit only the per-channel FP8 compressed-tensors scheme, or raise.
+
+    Every config group must target ``Linear`` (vLLM applies it to linears and
+    to the experts built from them) with symmetric, static, 8-bit float
+    weights scaled per output channel and 8-bit float activations quantized
+    dynamically per token, as Beam-1.0-501B-A23B-FP8 ships. Kimi-K3's MXFP4
+    groups, per-tensor or block scales, integer and static-activation schemes
+    are other storage layouts and raise.
+    """
+    groups = quant.get("config_groups")
+    if not isinstance(groups, dict) or not groups:
+        raise ValueError("A compressed-tensors checkpoint needs config_groups to be sized")
+    for name, group in groups.items():
+        weights = (group or {}).get("weights") or {}
+        acts = (group or {}).get("input_activations") or {}
+        if not (group.get("targets") == ["Linear"]
+                and group.get("output_activations") is None
+                and weights.get("type") == "float" and weights.get("num_bits") == 8
+                and weights.get("strategy") == "channel" and weights.get("symmetric") is True
+                and not weights.get("dynamic")
+                and acts.get("type") == "float" and acts.get("num_bits") == 8
+                and acts.get("strategy") == "token" and acts.get("dynamic") is True):
+            raise ValueError(
+                f"Cannot size compressed-tensors group {name!r}: only FP8 weights scaled per "
+                "output channel with dynamic per-token FP8 activations targeting Linear are "
+                "supported")
+    _check_compressed_tensors_ignore(quant.get("ignore") or [])
+
+
+# Module paths an ignore entry is tested against, by the role the simulator
+# gives them. vLLM matches an entry against each module's prefix, exactly or
+# with ``re.match`` after ``re:`` (``is_equal_or_regex_match``); the simulator
+# has no module tree, so it uses these standard names instead.
+_UNQUANTIZED_PROBES = ("lm_head", "model.embed_tokens", "model.layers.0.mlp.gate")
+_QUANTIZED_PROBES = tuple(
+    [f"model.layers.0.self_attn.{n}" for n in
+     ("q_proj", "k_proj", "v_proj", "qkv_proj", "qkv_gate_proj", "o_proj")]
+    + [f"model.layers.0.mlp.{n}" for n in ("gate_proj", "up_proj", "gate_up_proj", "down_proj")]
+    + [f"model.layers.0.mlp.experts.0.{n}" for n in ("gate_proj", "up_proj", "down_proj")]
+    + [f"model.layers.0.mlp.shared_experts.{n}" for n in
+       ("gate_proj", "up_proj", "gate_up_proj", "down_proj")])
+
+
+def _check_compressed_tensors_ignore(entries):
+    """Every ignore entry may only leave unquantized what already is.
+
+    The simulator sizes the embedding, the LM head and the MoE router gate as
+    unquantized whatever the checkpoint says. An entry is accepted when, matched
+    the way vLLM matches it, it names one of those and none of the quantized
+    projections; anything it cannot place raises.
+    """
+    import re
+
+    def matches(entry, path):
+        return bool(re.match(entry[3:], path)) if entry.startswith("re:") else entry == path
+
+    if not isinstance(entries, (list, tuple)):
+        raise ValueError("compressed-tensors ignore must be a list")
+    for entry in entries:
+        if (not isinstance(entry, str)
+                or not any(matches(entry, path) for path in _UNQUANTIZED_PROBES)
+                or any(matches(entry, path) for path in _QUANTIZED_PROBES)):
+            raise ValueError(
+                f"Cannot size a compressed-tensors checkpoint ignoring {entry!r}: only the LM "
+                "head, the token embedding and the MoE router gate may be left unquantized")
 
 
 @lru_cache(maxsize=None)
@@ -1244,6 +1333,15 @@ def _catalog_merges_mla_b_proj(model):
     return "mla_b_proj" in dense
 
 
+def _router_weight_dtype(model):
+    """The catalog's ``moe.router_weight_dtype``, or None for the floating dtype."""
+    entries = (get_architecture(model).get("catalog") or {}).get("moe") or {}
+    declared = {(entry or {}).get("router_weight_dtype") for entry in entries.values()} - {None}
+    if len(declared) > 1:
+        raise ValueError(f"Conflicting router_weight_dtype in {model}'s catalog")
+    return next(iter(declared), None)
+
+
 def calculate_sizes(model, layer_name, length, kv_len=None, pim=False, parallel=1, fp=2,
                     kv_lens=None, *, component_sizes=None, moe_tp=1, shared_tp=None):
     """Calculate input, weight, and output tensor sizes for a given layer.
@@ -1341,11 +1439,18 @@ def calculate_sizes(model, layer_name, length, kv_len=None, pim=False, parallel=
     m3_topk_blocks = sparse_cfg.get("sparse_topk_blocks") or 0
     m3_block = sparse_cfg.get("sparse_block_size") or 0
     is_m3 = config.get("model_type") == "minimax_m3_vl"
+    # A sliding-window layer reads at most ``sliding_window`` cached keys per
+    # sequence (vLLM's backends: ``q - k <= sliding_window - 1``).
+    sliding_window = config.get("sliding_window")
+    is_sliding = layer_name == "sliding_attention"
+    if is_sliding and (type(sliding_window) is not int or sliding_window < 1):
+        raise ValueError("sliding_attention needs a positive integer sliding_window")
     if kv_lens is not None:
-        if (not is_m3 or layer_name not in ("indexer", "sparse_attention")
+        if (not (is_sliding or (is_m3 and layer_name in ("indexer", "sparse_attention")))
                 or kv_len is not None or not isinstance(kv_lens, (list, tuple))
                 or any(type(n) is not int or n < 0 for n in kv_lens)):
-            raise ValueError("Per-request KV histories require MiniMax attention and nonnegative integer lengths")
+            raise ValueError("Per-request KV histories require MiniMax or sliding-window attention "
+                             "and nonnegative integer lengths")
     if is_m3 and layer_name in ("indexer", "sparse_attention"):
         if (type(parallel) is not int or parallel < 1
                 or any(type(n) is not int or n < 1 for n in
@@ -1411,9 +1516,21 @@ def calculate_sizes(model, layer_name, length, kv_len=None, pim=False, parallel=
         weight_size = weights("unquantized", local_vocab, n_embd)
         output_size = length * n_embd * afp
 
-    elif layer_name in ["input_layernorm", "post_layernorm", "final_layernorm", "layernorm"]:
+    elif layer_name in ["input_layernorm", "post_layernorm", "final_layernorm", "layernorm",
+                        "input_norm"]:
         input_size = length * n_embd * afp
         weight_size = weights("unquantized", 1, n_embd)  # scale only
+        output_size = length * n_embd * afp
+
+    elif layer_name in ("attn_boundary_norm", "mlp_boundary_norm"):
+        # Beam's sandwich boundary (``beam_norm_residual_norm``): post-norm of
+        # the sublayer's output, the scaled residual add and the next sublayer's
+        # pre-norm in one kernel, holding both norms' weights. The MLP boundary's
+        # second norm is the next layer's input norm, or the final norm. Sized at
+        # the hidden state in and out, like every block-boundary row, so a
+        # pipeline cut still sees one tensor.
+        input_size = length * n_embd * afp
+        weight_size = weights("unquantized", 2, n_embd)
         output_size = length * n_embd * afp
 
     elif layer_name == "qk_norm":
@@ -1477,11 +1594,43 @@ def calculate_sizes(model, layer_name, length, kv_len=None, pim=False, parallel=
             weight_size = 0
             output_size = (n_head // p) * 1 * head_dim * afp
 
+    elif layer_name == "sliding_attention":
+        # GQA attention over each sequence's last ``sliding_window`` keys, as
+        # MiniMax-M3's sparse_attention caps its selected blocks: a summed
+        # ``kv_len`` is capped once, exact per-request ``kv_lens`` each. The
+        # cache *capacity* is a separate question (the KV manager's).
+        if is_mla or pim:
+            raise ValueError("sliding_attention is sized for GQA on the NPU only")
+        kv = kv_len if kv_len is not None else length
+        read = min(kv, sliding_window)
+        if kv_lens is not None:
+            read = sum(min(history, sliding_window) for history in kv_lens)
+        input_size = ((n_head // p) * length * head_dim * afp
+                      + (kv_head // p) * read * head_dim * fp * 2)
+        weight_size = 0
+        output_size = (n_head // p) * length * head_dim * afp
+
     # ----------------- QKV Projection (fused) -----------------
     elif layer_name == "qkv_proj":
         input_size = length * n_embd * afp
         weight_size = weights("linear", (q_out_dim + 2 * kv_dim) // p, n_embd)
         output_size = length * ((q_out_dim + 2 * kv_dim) // p) * afp
+
+    elif layer_name == "qkv_gate_proj":
+        # Beam's merged projection: Q, K, V and the output gate, which is as
+        # wide as Q (``MergedColumnParallelLinear`` over
+        # ``[q, kv, kv, q]`` widths).
+        input_size = length * n_embd * afp
+        weight_size = weights("linear", (2 * q_dim + 2 * kv_dim) // p, n_embd)
+        output_size = length * ((2 * q_dim + 2 * kv_dim) // p) * afp
+
+    elif layer_name == "output_gate":
+        # ``attn * sigmoid(gate + bias)`` per head: the attention output and the
+        # gate in, the gated output out, and a per-head bias at the floating
+        # dtype (``BeamAttention.gate_bias``, sharded with the heads).
+        input_size = 2 * length * (q_dim // p) * afp
+        weight_size = weights("unquantized", 1, n_head // p)
+        output_size = length * (q_dim // p) * afp
 
     elif layer_name == "o_proj":
         # RowParallelLinear: sharded on the input dim. That dim is
@@ -1824,6 +1973,13 @@ def calculate_sizes(model, layer_name, length, kv_len=None, pim=False, parallel=
         weight_size = 0
         output_size = input_size
 
+    elif layer_name == "logit_softcap":
+        # ``tanh(x / cap) * cap`` in place over the gathered logits.
+        from .communication import dtype_bytes
+        input_size = length * vocab_size * dtype_bytes(config.get("head_dtype"), afp)
+        weight_size = 0
+        output_size = input_size
+
     elif layer_name == "sampler":
         from .communication import dtype_bytes
         input_size = length * vocab_size * dtype_bytes(config.get("head_dtype"), afp)
@@ -1848,7 +2004,15 @@ def calculate_sizes(model, layer_name, length, kv_len=None, pim=False, parallel=
         # gate/up linear and a down linear.
         shared_width = num_shared_experts * (shared_ffn_dim // shared_split)
         input_size = length * n_embd * afp
-        weight_size = (weights("unquantized", num_local_experts, n_embd)  # gate (replicated)
+        router = _router_weight_dtype(model)
+        if router is None:
+            gate = weights("unquantized", num_local_experts, n_embd)
+        else:
+            # A model may build its router at a dtype of its own (the
+            # catalog's ``router_weight_dtype``): Beam's GateLinear is fp32.
+            from .communication import dtype_bytes
+            gate = num_local_experts * n_embd * dtype_bytes(router)
+        weight_size = (gate  # gate (replicated)
                        + weights("routed_expert", expert_width, n_embd, 2 * experts_per_rank)
                        + weights("routed_expert", n_embd, expert_width, experts_per_rank)
                        + weights("shared_expert", 2 * shared_width, n_embd)

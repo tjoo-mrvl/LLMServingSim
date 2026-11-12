@@ -349,6 +349,23 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   expert blocks closed by the all-reduce. See
   [Native MoE components → Expert parallelism off](https://llmservingsim.ai/docs/profiler/native-moe-components#expert-parallelism-off).
 
+- The simulator sizes compressed-tensors checkpoints with FP8 weights scaled per
+  output channel and dynamic per-token FP8 activations, as vLLM stores them: FP8
+  values plus one fp32 scale per row of each rank's shard, for linears and experts.
+  Their `ignore` list may only leave unquantized the LM head, the token embedding and
+  the MoE router gate, matched the way vLLM matches it; other compressed-tensors
+  schemes and ignore entries are refused at startup, as before. A config without a
+  floating dtype is sized at bf16, which is what vLLM resolves on Ampere and newer
+  GPUs, where activations used to fall back to the weight width. A catalog `moe`
+  entry can declare `router_weight_dtype`, the dtype a model builds its router at:
+  Beam's is fp32. The Beam catalog's new layer names are sized after vLLM's Beam
+  modules, its sliding-window attention reading at most `sliding_window` cached keys
+  per sequence. Beam-1.0-501B-A23B-FP8 comes to 501.27B parameters, its published
+  size, and 58.83 GiB of weights per GPU at TP8/EP8. No shipped configuration changes:
+  every other config declares a floating dtype, and Kimi-K3's MXFP4 compressed-tensors
+  scheme stays refused. See
+  [KV cache and memory → Model weights per GPU](https://llmservingsim.ai/docs/simulator/scheduling/kv-cache-and-memory#1-model-weights-per-gpu).
+
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch
   reserve that grows with the row count must fit, and a point that does not now

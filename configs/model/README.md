@@ -31,7 +31,7 @@ configuration through a temporary model directory during profiling:
 | `rope_theta`, `rope_scaling` | Rotary embedding setup (critical for Llama 3's rope_type) |
 | `tie_word_embeddings` | Whether lm_head shares weights with embedding |
 | `attention_bias`, `mlp_bias` | Linear layer biases |
-| `torch_dtype` / `dtype` | Floating dtype, read legacy spelling first. `quantization_config.quant_method` wins for weight precision and the default variant — on a quantized checkpoint the floating fields describe the *activations*. `python -m serving` can size only unquantized and `fp8` checkpoints and refuses any other method at startup; Kimi-K3's compressed-tensors config is sized only by its native duration-only trace replay |
+| `torch_dtype` / `dtype` | Floating dtype, read legacy spelling first. `quantization_config.quant_method` wins for weight precision and the default variant — on a quantized checkpoint the floating fields describe the *activations*. `python -m serving` can size only unquantized, `fp8` and compressed-tensors per-channel FP8 checkpoints and refuses any other method or scheme at startup; Kimi-K3's compressed-tensors config is sized only by its native duration-only trace replay |
 | `num_local_experts` or `num_experts` or `n_routed_experts`, `num_experts_per_tok` / `num_experts_per_token` / `moe_k`, `moe_intermediate_size` | MoE count, top-k and expert width. Declared top-k aliases must be positive integers and agree |
 | `n_group`, `topk_group` | Group-limited expert routing (DeepSeek-V3/V3.2, GLM). Restricts a token's experts to `topk_group` of `n_group` groups, which narrows the EP ranks it reaches |
 | `layer_types`, `full_attention_interval` | Which layers are linear attention vs full attention on a hybrid stack |
@@ -107,8 +107,8 @@ Beam's file is the checkpoint's `config.json` byte for byte. It declares no
 `torch_dtype`, so vLLM resolves BF16 activations; its weights are
 compressed-tensors FP8. vLLM serves Beam from 0.33.0 on
 (`vllm/models/beam/nvidia/`), with `profiler/models/beam.yaml` as its catalog.
-`python -m serving` cannot run Beam yet: it refuses compressed-tensors
-checkpoints at startup.
+`python -m serving` sizes its weights (501.27B parameters) but cannot run
+Beam yet: its sliding-window cache and per-type attention are not simulated.
 
 `reflection/Beam-1.0-6L16E.json` is a reduced BF16 Beam for rehearsing on a
 single 24 GB GPU: the real config with `quantization_config` removed,

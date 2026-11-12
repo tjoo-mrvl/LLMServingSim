@@ -2343,12 +2343,24 @@ counts every format's scales with one formula,
 rank's shard. It covers unquantized checkpoints, `Fp8Config` (block or
 per-tensor fp32 scales, `store_dtype: mxfp4` experts) and DeepSeek-V4's
 `DeepseekV4FP8Config` (`expert_dtype`, default `fp4`: MXFP4 experts and 1-byte
-e8m0 linear scales). Any other quant method, NVFP4 V4 experts, or an
-`ignored_layers` / `modules_to_not_convert` list raises at startup in
-`_resolve_instance_dtypes`; never restore the silent bf16 fallback, and add a
-format by mirroring vLLM's quant method for it. Native and contextual profiles
-(Kimi-K3's compressed-tensors checkpoint) size weights in `component_sizes.py`
-and never reach this check. On a quantized checkpoint the
+e8m0 linear scales) and compressed-tensors per-channel FP8
+(`CompressedTensorsW8A8Fp8`: every config group `Linear`-targeted, symmetric
+static 8-bit float channel weights, dynamic 8-bit float token activations; one
+fp32 scale per row, `WeightFormat(8, (1, None), 4)`). A compressed-tensors
+`ignore` entry is matched as vLLM matches it (exact, or `re.match` after `re:`)
+against `_UNQUANTIZED_PROBES` / `_QUANTIZED_PROBES`: it must name the LM head,
+embedding or router gate and no projection. Any other quant method or scheme,
+NVFP4 V4 experts, or an `ignored_layers` / `modules_to_not_convert` list raises
+at startup in `_resolve_instance_dtypes`; never restore the silent bf16
+fallback, and add a format by mirroring vLLM's quant method for it. A quantized
+checkpoint's instance width (`fp`) is its linears' payload width from the
+formats, not a `dtype_to_bits` entry. A config with no floating dtype is bf16
+for activations and weights (vLLM's float32 fallback, downcast on Ampere+);
+only Beam ships one. A catalog `moe` entry's `router_weight_dtype` (Beam:
+`float32`) sizes the router gate; it is sizing-only, kept out of `_entry_dict`
+and capture contracts. Native and contextual profiles (Kimi-K3's MXFP4
+compressed-tensors checkpoint) size weights in `component_sizes.py` and never
+reach this check. On a quantized checkpoint the
 layers vLLM never quantizes — embeddings, the LM head, norms, the MoE router
 gate and linears built with `quant_config=None` (DeepSeek's indexer
 `wk_weights_proj`) — keep the floating dtype. Assign a layer's role from the

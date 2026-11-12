@@ -353,6 +353,13 @@ class LayerEntry(BaseModel):
     sequence_parallel: bool | None = None
     """Whether the MoE wrapper sequence-shards its input under DP+TP."""
 
+    router_weight_dtype: Literal["float32", "bfloat16", "float16"] | None = None
+    """The MoE router gate's weight dtype, when the model builds it at one of
+    its own rather than the checkpoint's floating dtype. Beam's
+    ``BeamSparseMoeBlock`` builds ``GateLinear(..., params_dtype=torch.float32)``.
+    The simulator sizes the gate with it (``memory_model.calculate_sizes``);
+    acquisition does not read it, so it is no part of any table's identity."""
+
     attention_sequence_parallel: bool | None = None
     """Whether TP+DP MoE at PP1 keeps sequence shards across attention blocks.
 
@@ -678,6 +685,8 @@ class Architecture(BaseModel):
                 raise ValueError("attention_sequence_parallel requires a sequence-parallel MoE entry")
             if entry.tp_output_reduction is not None and kind != "dense":
                 raise ValueError("tp_output_reduction requires a dense projection entry")
+            if entry.router_weight_dtype is not None and kind != "moe":
+                raise ValueError("router_weight_dtype belongs to the moe entry")
 
         # At least one softmax-attention entry, unless the architecture is
         # purely linear-attention. More than one is allowed: a sparse-attention

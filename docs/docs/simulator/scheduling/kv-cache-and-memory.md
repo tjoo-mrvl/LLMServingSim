@@ -81,11 +81,23 @@ experts by `ep_size`. Its format comes from the role vLLM gives the layer
 | Unquantized | floating dtype (`torch_dtype` / `dtype`) | floating dtype |
 | `quant_method: fp8` (vLLM's `Fp8Config`) | FP8, one fp32 scale per `weight_block_size` block (one per tensor without a block size) | the same, or MXFP4 with `store_dtype: mxfp4` |
 | DeepSeek-V4, `quant_method: fp8` (vLLM's `DeepseekV4FP8Config`) | FP8 block; scales are 1-byte e8m0 with FP4 experts | `expert_dtype` (default `fp4`): MXFP4, 4-bit values plus one 1-byte scale per 32; or `fp8`, FP8 block with fp32 scales |
+| `quant_method: compressed-tensors`, per-channel FP8 weights with dynamic per-token FP8 activations (vLLM's `CompressedTensorsW8A8Fp8`) | FP8, one fp32 scale per output row of the rank's shard (`[out, 1]`) | the same per row: `[E, 2I, 1]` and `[E, H, 1]` |
 
 - The layers vLLM never quantizes — embeddings, the LM head, norms, the MoE
   router gate, and linears it builds without a quant config, such as
   DeepSeek-V3.2's indexer key projection — keep the floating dtype:
-  DeepSeek-R1's fp8 checkpoint stores them in bf16.
+  DeepSeek-R1's fp8 checkpoint stores them in bf16. A model that builds its
+  router at a dtype of its own says so in its catalog (`moe`
+  `router_weight_dtype`): Beam's router is fp32.
+- A config declaring no floating dtype is sized at bf16, as vLLM resolves it
+  on Ampere and newer GPUs: its float32 fallback is downcast to the
+  platform's first supported dtype. Beam-1.0-501B-A23B-FP8 ships such a
+  config.
+- A compressed-tensors `ignore` list may only leave unquantized what is sized
+  that way anyway: the LM head, the token embedding and the MoE router gate.
+  Each entry is matched as vLLM matches it (exactly, or `re.match` after
+  `re:`) against standard module paths, and one that names a projection or
+  that the simulator cannot place is refused.
 - A shared expert is a TP-sharded MLP whatever the expert parallelism, so it
   is divided by `tp_size`; only sequence-parallel MoE replicates it. That is
   TP > 1 inside a DP > 1 group whose catalog declares `sequence_parallel:
@@ -96,15 +108,19 @@ experts by `ep_size`. Its format comes from the role vLLM gives the layer
   `kv_b_proj` itself.
 
 Any other quantization is refused at startup rather than sized as bf16:
-another `quant_method` (compressed-tensors, MXFP4, NVFP4, AWQ, GPTQ, ...), or
-an `fp8` ignore list (`ignored_layers` / `modules_to_not_convert`), which
-names modules by path and cannot be mapped onto these roles. Kimi-K3's
-compressed-tensors checkpoint is not sized here: it runs only through its
-native duration-only trace replay, which sizes weights from the observed
-native layouts.
+another `quant_method` (MXFP4, NVFP4, AWQ, GPTQ, ...), another
+compressed-tensors scheme (per-tensor or block scales, integer, 4-bit or
+static activations), or an `fp8` ignore list (`ignored_layers` /
+`modules_to_not_convert`), which names modules by path and cannot be mapped
+onto these roles. Kimi-K3's MXFP4 compressed-tensors checkpoint is not sized
+here: it runs only through its native duration-only trace replay, which
+sizes weights from the observed native layouts.
 
 DeepSeek-R1 at TP8/EP8 comes to 79.53 GiB per GPU this way, 19.7 MiB of it
-block scales.
+block scales. Beam-1.0-501B-A23B-FP8's formulas count 501.27B parameters, its
+published size, and come to 58.83 GiB per GPU at TP8/EP8 and 59.04 GiB at TP8
+with expert parallelism off, where every GPU keeps a `w2` scale row for every
+expert.
 
 `get_weight()` gets this total by **walking the architecture yaml's
 blocks and the checkpoint's own per-layer composition**, summing

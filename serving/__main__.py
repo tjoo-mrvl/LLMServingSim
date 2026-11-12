@@ -226,8 +226,8 @@ def _iter_raw_instances(cluster_config):
 
 
 def _resolve_instance_dtypes(instance, dtype_to_bits):
-    """This instance's ``(weight_dtype, kv_cache_dtype)``, both from the model
-    config.
+    """This instance's ``(weight_dtype, weight_bits, kv_cache_dtype)``, all
+    from the model config.
 
     Neither is an input any more. A dtype is a property of the checkpoint, and
     once a model carries five of them -- weights, KV cache, mamba conv state,
@@ -248,15 +248,23 @@ def _resolve_instance_dtypes(instance, dtype_to_bits):
 
     A quantization the weight sizing cannot describe raises here, at startup
     (``memory_model.weight_formats``), instead of being sized as bf16. Only a
-    config declaring no dtype at all falls back to bf16.
+    config declaring no dtype at all falls back to bf16. A quantized
+    checkpoint's width is its linears' payload width from those formats, so a
+    method needs no entry in ``dtype_to_bits``: compressed-tensors names a
+    family of schemes, and only its per-channel FP8 one gets this far.
     """
     config = get_config(instance["model_name"])
-    weight_formats(config)
+    formats = weight_formats(config)
     dtype = config_weight_dtype(config) or "bfloat16"
-    if dtype not in dtype_to_bits:
+    quant = config.get("quantization_config")
+    if isinstance(quant, dict) and quant.get("quant_method"):
+        bits = formats["linear"].element_bits
+    elif dtype in dtype_to_bits:
+        bits = dtype_to_bits[dtype]
+    else:
         raise ValueError(
             f"{instance['model_name']}: cannot size weights of dtype {dtype!r}")
-    return dtype, config_kv_cache_dtype(config)
+    return dtype, bits, config_kv_cache_dtype(config)
 
 
 def _resolve_kv_cache_dtype(instance, declared):
@@ -388,7 +396,7 @@ def _check_captured_routing(args, instances, runtime_configs, router):
 def _build_instance_runtime_configs(instances, args, dtype_to_bits):
     runtime_configs = []
     for instance_id, instance in enumerate(instances):
-        dtype, kv_cache_dtype = _resolve_instance_dtypes(instance, dtype_to_bits)
+        dtype, weight_bits, kv_cache_dtype = _resolve_instance_dtypes(instance, dtype_to_bits)
 
         enable_attn_offloading = instance.get("enable_attn_offloading", args.enable_attn_offloading)
         enable_sub_batch_interleaving = instance.get(
@@ -411,7 +419,7 @@ def _build_instance_runtime_configs(instances, args, dtype_to_bits):
                 "long_prefill_token_threshold", args.long_prefill_token_threshold),
             "block_size": _resolve_block_size(instance, args),
             "dtype": dtype,
-            "fp": dtype_to_bits[dtype],
+            "fp": weight_bits,
             "kv_cache_dtype": kv_cache_dtype,
             "resolved_kv_cache_dtype": _resolve_kv_cache_dtype(instance, kv_cache_dtype),
             "enable_chunked_prefill": instance.get(
