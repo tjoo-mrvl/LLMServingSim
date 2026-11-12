@@ -329,6 +329,26 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   the format first runs a kernel on Hopper. See
   [Native MoE components → Compressed-tensors per-channel FP8](https://llmservingsim.ai/docs/profiler/native-moe-components#compressed-tensors-per-channel-fp8).
 
+- Native MoE components cover expert parallelism off, vLLM without
+  `--enable-expert-parallel`, where every GPU holds every expert at `1/TP` of its
+  width, routes all tokens and all-reduces the output over TP. `--ep 1` selects that
+  target for each TP > 1, DP1 pair (`MoeTarget(tp=N, dp=1, ep=1)`), beside full EP;
+  without `--ep` only full EP is planned, as before. Rank 0 is measured, since every
+  rank runs the same shapes. The expert configuration is vLLM's own for that layout,
+  so it derives the `I/TP` width and selects the expert kernel for it; quantized and
+  shared experts take the modular path, the shared expert at `1/TP` width.
+  `profile-moe-ranks.sh` accepts `EP=1` at `DP=1`. The simulator reads that table for
+  an instance with `ep_size: 1` at TP > 1: every TP rank gets the same expert block,
+  routed at EP1, and the block closes with the TP all-reduce of `[tokens, hidden]`.
+  Expert parallelism off at DP > 1, widths that do not divide by TP and block-FP8
+  shards that split blocks are refused. Checked on an A10G: the reduced Beam's TP2 and
+  TP8 tables and the reduced DeepSeek-R1's TP2 table, shared expert included, match an
+  fp32 computation over the same sharded weights to 0.42%, as the full-EP ranks do;
+  TP8 takes 0.27 of TP2's time at one weight read, with both at 77-82% of the card's
+  memory bandwidth; and the simulated R1 at TP2 with `ep_size: 1` emits two identical
+  expert blocks closed by the all-reduce. See
+  [Native MoE components → Expert parallelism off](https://llmservingsim.ai/docs/profiler/native-moe-components#expert-parallelism-off).
+
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch
   reserve that grows with the row count must fit, and a point that does not now
@@ -442,6 +462,14 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   [Troubleshooting → Attention lookup above the profiled range](https://llmservingsim.ai/docs/getting-started/troubleshooting#attention-lookup-above-the-profiled-range).
 
 ### Changed
+
+- A MoE instance with `ep_size: 1` at TP > 1 now needs a native table with experts
+  sharded over TP, and stops with the `slice` command that acquires it when the bundle
+  has none. It used to fall back to the whole-block `moe.csv`, which charged every GPU
+  the full width of whole experts and closed the block without vLLM's TP all-reduce.
+  No regression scenario or bench example uses that layout. The cluster README's
+  description of `deepseek_r1_tp8_ep1_single_instance.json` now names the table it
+  needs.
 
 - Idle time is skipped instead of stepped through. While nothing runs, ASTRA-Sim
   advances the simulated clock 1 ms at a time and the frontend answers "pass" to

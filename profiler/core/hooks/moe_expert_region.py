@@ -38,8 +38,12 @@ class NativeExpertRegion:
             raise NotImplementedError("Bias, LoRA, EPLB and redundant experts need separate adapters")
         fmt.check_weights(config, weights)
         w13, w2 = weights.w13, weights.w2
-        if parallel.tp_size != 1 or parallel.pcp_size != 1:
-            raise NotImplementedError("Tensor-sharded experts and PCP are not covered")
+        # Experts are tensor-sharded (tp_size > 1) only with expert parallelism
+        # off at DP1 (moe_deployment.MoeTarget); the weights are then this TP
+        # rank's I/tp slice of every expert.
+        if (parallel.tp_size != 1 and (parallel.ep_size != 1 or parallel.dp_size != 1)) \
+                or parallel.pcp_size != 1:
+            raise NotImplementedError("Tensor-sharded experts need EP1 and DP1; PCP is not covered")
         local_e, mapping, _ = determine_expert_map(parallel.ep_size, parallel.ep_rank,
                                                   config.num_experts, "linear")
         inter = config.intermediate_size_per_partition

@@ -95,7 +95,9 @@ HARDWARE="RTXPRO6000"
 # --- MoE target parallelism -------------------------------------------------
 # MoE profiling defaults to eager native components at DP=1 on one physical GPU.
 # EP is TP * DP; global expert IDs and top-k are retained. DP_DEGREES selects
-# other targets; EP_DEGREES optionally selects their EP values. Explicit --dp/--ep
+# other targets; EP_DEGREES optionally selects their EP values, and EP_DEGREES=1
+# also selects expert parallelism off (experts sharded over TP) at TP > 1, DP 1.
+# Explicit --dp/--ep
 # cannot be combined with ONLY_SKEW or PROFILE_MTP.
 # Native contracts are immutable: use a new OUT_ROOT instead of FORCE.
 # DP_DEGREES="1,2"                # --dp; comma-separated target DP degrees

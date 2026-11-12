@@ -84,7 +84,7 @@ topology assumptions in the general scenarios in this directory.
 | `num_npus` | Integer | * | Total GPUs for this instance (inferred from `tp_size * pp_size` if omitted) |
 | `tp_size` | Integer | * | Tensor parallel degree (inferred from `num_npus // pp_size` if omitted) |
 | `pp_size` | Integer | No | Pipeline parallel degree (default: 1) |
-| `ep_size` | Integer | No | Expert parallel degree (default: `tp_size` for MoE, 1 for dense) |
+| `ep_size` | Integer | No | Expert parallel degree (default: `tp_size` for MoE, 1 for dense). `1` at `tp_size > 1` without `dp_group` is expert parallelism off: every rank holds every expert at `1/tp_size` width, which needs a native table acquired with `--ep 1` |
 | `dp_group` | String/null | No | DP group ID. Instances with the same string form one data-parallel group, wave-synchronized per iteration; for MoE they also share experts across the group |
 | `cudagraph` | Object | No | Target forward graph mode and capture grid; applies to independent instances as well as DP members. See the [graph contract](../../docs/docs/reference/cluster-config.md#cuda-graph-contract) |
 | `max_num_seqs` | Integer | No | Per-instance override for `--max-num-seqs` (`0` = unlimited) |
@@ -284,7 +284,8 @@ per dimension via `involved_dim`: TP-ALLREDUCE on the TP dim only, and EP on the
 DP and TP dims but never PP (vLLM's EP group pins the pipeline stage). All
 instances in a DP group share one ASTRA-Sim process with wave-synchronized
 scheduling. MoE expert weights are sharded by `ep_size` (each instance holds
-`num_local_experts // ep_size` experts).
+`num_local_experts // ep_size` experts), or, with `ep_size: 1` at TP > 1, by TP
+(every expert at `1/tp_size` width).
 
 ### Optional fields
 
@@ -346,7 +347,7 @@ TP because only `tp1` is profiled for those three — see
 | `single_node_pd_mla_instance.json` | The same checkpoint as a prefill/decode pair over a deliberately slow link (0.001 GiB/s), so each layer's MLA KV send sits on the critical path (`pd_mla`) |
 | `single_node_moe_pp_v2_runner_instance.json` | `single_node_moe_pp_instance.json` with `cudagraph.runner: "v2"` declared, which sets the scheduler's async rule for the pipeline (`moe_pp_v2_runner`) |
 | `deepseek_r1_single_instance.json` | DeepSeek-R1 on 8×H200 at TP=8 with EP=8 |
-| `deepseek_r1_tp8_ep1_single_instance.json` | DeepSeek-R1 at TP=8 with expert parallelism off: every rank holds every expert at 1/8 width, and the MoE block closes with a TP all-reduce |
+| `deepseek_r1_tp8_ep1_single_instance.json` | DeepSeek-R1 at TP=8 with expert parallelism off: every rank holds every expert at 1/8 width, and the MoE block closes with a TP all-reduce. Needs the bundle's TP8 native table with experts sharded over TP (`--tp-refresh 8 --dp 1 --ep 1`) |
 | `deepseek_r1_tp1_pp8_single_instance.json` | DeepSeek-R1 at TP=1 × PP=8 |
 | `deepseek_r1_dp_ep.json` | DeepSeek-R1 on two 8×H200 nodes, two TP=8 instances in one DP group over EP=16. **Refused until attention-wide sequence parallelism is implemented**: at TP>1 × DP>1, vLLM keeps R1's tokens sharded across TP through attention as well as the MoE (`attention_sequence_parallel`), and the simulator stops before its first trace rather than model only the MoE half. Kept as the layout to run once it is |
 | `deepseek_r1_pd_p5en_2node.json` | DeepSeek-R1 P/D disaggregation across two 8×H200 nodes, TP=8 with EP=8 on each side |

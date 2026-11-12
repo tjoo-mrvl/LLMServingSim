@@ -700,7 +700,9 @@ produces.
 ## Native DP+EP components
 
 Native MoE acquisition defaults to DP1; `--dp` selects other target degrees.
-Optional `--ep` filters the supported TP*DP targets without changing their geometry.
+Optional `--ep` filters the supported TP*DP targets without changing their geometry;
+`--ep 1` also selects TP > 1, DP1 targets with expert parallelism off, whose
+tables sit beside full EP's as `tp<N>/moe_components/dp1_ep1_rank0_sp0/`.
 It publishes root `per_tp[tp].moe_components` metadata
 and deployment-specific `components.csv` tables. Contracts and coverage live in
 that root record, not standalone index/contract/coverage JSON files.

@@ -2688,14 +2688,16 @@ geometry and head rows remain separate from model-forward padding.
 MoE acquisition defaults to native DP1 components; `--dp` selects other degrees.
 Use `tp_degrees`, `dp_degrees` and `ep_degrees` for internal settings, with
 `--tp`, `--dp`, `--ep` and corresponding uppercase shell variables. Optional
-EP degrees filter the supported TP/DP targets; they never change expert sharding
-or infer additional TP/DP degrees. Omitted EP keeps every target. Reject unmatched
+EP degrees filter the supported TP/DP targets; they never change a target's
+expert sharding or infer additional TP/DP degrees. Omitted EP keeps every
+full-EP target; `--ep 1` also selects each TP>1, DP1 target with expert
+parallelism off (see below). Reject unmatched
 EP degrees before any engine starts; a slice matches only `--tp-refresh`.
 The filter affects only MoE components, not ordinary categories at the other TPs.
 `moe_ranks` (`--moe-ranks`, `slice --group moe` only, no `profile.sh` variable)
 measures only those EP ranks of the selected targets; reject a rank outside every
 target before any engine starts. `profiler/profile-moe-ranks.sh` takes MODEL,
-HARDWARE, TP, DP and EP (which must equal TP*DP) and runs one slice process per
+HARDWARE, TP, DP and EP (TP*DP, or 1 at DP 1) and runs one slice process per
 visible GPU, GPU i measuring ranks i, i+G, ... in turn, so one GPU measures them
 all; it holds no model-specific setting, and `profile-deepseek-h200.sh` STAGE=moe
 calls it with TP=EP=8. Disjoint ranks may run as concurrent processes on one
@@ -2706,7 +2708,8 @@ each rank's time ratio to the other ranks' median per point. It only reports;
 never adjust or drop data from it.
 The removed whole-block path no longer shrinks global expert count/top-k.
 The target is full EP=TP*DP with
-DP>=1, independently of the one-GPU acquisition process. `MoeTarget` is shared
+DP>=1, or expert parallelism off at DP1, independently of the one-GPU
+acquisition process. `MoeTarget` is shared
 with serving: local gate/finalization rows and gathered expert rows differ,
 and sequence-parallel wrappers require per-member ceil division before gathering.
 Pass the full already-padded DP vector through both wave-completion paths; its
@@ -2721,6 +2724,22 @@ entirely. Preserve the alias in every conditioned eager variant. DP1
 traces contain gate/routing, experts, any measured shared expert and optional TP
 AllReduce, no DP collectives.
 Full EP at TP>1 owns whole experts and is not plain tensor-sharded TP.
+
+Expert parallelism off (`MoeTarget(tp=N, dp=1, ep=1, rank=0)`, `moe_tp` N) is
+vLLM without `--enable-expert-parallel`: `FusedMoEParallelConfig.make` gives the
+MoE layer TP=N, every rank holds all experts at `I/N`, routes all tokens, and
+`MoERunner._maybe_reduce_final_output` all-reduces routed plus shared output
+once. `MoeTarget.resolve` builds that config and resets
+`intermediate_size_per_partition_unpadded` so vLLM derives `I/N` (vLLM's layer
+never sets it); `I % N` and block-FP8 shards that split blocks are refused
+(vLLM would refine or pad, editing the config in place). Rank 0 stands for all
+ranks. Any target other than TP1/DP1/EP1 takes the modular path, quantized and
+shared experts included. Serving keys native tables by EP as well, expects MoE
+`tp_size` N and width `I/N`, routes at EP1, emits one identical block per TP
+rank with the TP AllReduce on `EXPERT END`, and refuses an EP-off instance
+without such a table instead of the legacy whole-block fallback (full-width
+experts, no all-reduce). EP off at DP>1 (vLLM's `naive_dp_ep` all-gather) is
+refused. `resolve_sampling(ep=)` matches serving observations by the target's EP.
 
 An EP>1 target whose routed experts use vLLM's `Fp8MoEMethod` (block scales,
 dynamic activations, DP1) takes the modular path as well, because the EP1

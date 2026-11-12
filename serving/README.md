@@ -527,7 +527,10 @@ Selects matching native component tables and emits routing, ordered dispatch,
 expert work, combine and finalization. Missing coverage is distinct from corrupt
 installed data; unsupported paths retain legacy fallback only when that table exists.
 Modular DP1 emits routing and experts plus optional TP reduction, and never uses
-full-EP data for tensor-sharded experts. A measured shared expert is emitted after
+full-EP data for tensor-sharded experts: an instance with `ep_size: 1` at TP > 1
+reads its own TP-sharded table, gives each TP rank the same expert block and
+closes with the TP AllReduce, and without that table it fails rather than fall
+back to the whole-block `moe.csv`. A measured shared expert is emitted after
 the routed work (after finalization at DP>1), and the TP restore follows it.
 The live local contract adds a wrapper row and preserves its measured physical
 weight storage separately from the clone bank's allocation footprint.

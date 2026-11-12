@@ -53,12 +53,30 @@ def _collective(kind, dims, size):
     return f'{kind}{suffix} {size}'
 
 
+def _require_ep_off_table(ctx, reason):
+    """Expert parallelism off has no legacy fallback.
+
+    The whole-block ``moe.csv`` holds whole experts per EP degree; charging it
+    here would price every TP rank at full expert width and drop the TP
+    all-reduce vLLM's runner closes the block with.
+    """
+    raise MoeCoverageError(
+        f'TP={ctx.tp_size} with expert parallelism off (ep_size 1) needs a native MoE table '
+        f'for its TP-sharded experts: {reason}. Acquire it with `slice --group moe '
+        f'--tp 1,{ctx.tp_size} --tp-refresh {ctx.tp_size} --dp 1 --ep 1`.')
+
+
 def emit_native_components(ctx, bctx, lines, power_acc, layer_num, batch_id, batch_tag):
     root = Path(ctx.perf_db['root'])/f'tp{ctx.tp_size}'
+    # vLLM without --enable-expert-parallel: every TP rank holds every expert
+    # at 1/TP width (profiler/core/moe_deployment.MoeTarget.moe_tp).
+    ep_off = ctx.ep_total == 1 and ctx.tp_size > 1
     available = ctx.perf_db.setdefault('native_moe_index_present', {})
     if ctx.tp_size not in available:
         available[ctx.tp_size] = component_index(root) is not None
     if not available[ctx.tp_size]:
+        if ep_off:
+            _require_ep_off_table(ctx, 'no native component table is installed')
         return _legacy_fallback(ctx, 'no native component table is installed',
                                 warn=bool(ctx.dp_sum_total_len))
     counts = ctx.dp_token_counts
@@ -70,7 +88,11 @@ def emit_native_components(ctx, bctx, lines, power_acc, layer_num, batch_id, bat
             or counts[ctx.dp_rank] != bctx.total_len):
         raise ValueError('MoE token vector differs from this DP wave or sub-batch')
     dp = len(counts)
-    if ctx.local_ep != ctx.tp_size or ctx.ep_total != ctx.tp_size*dp:
+    if ep_off:
+        if dp > 1:
+            raise ValueError('Expert parallelism off at DP > 1 is not covered: vLLM then '
+                             'all-gathers tokens across DP for the TP-sharded experts')
+    elif ctx.local_ep != ctx.tp_size or ctx.ep_total != ctx.tp_size*dp:
         if dp > 1:
             raise ValueError('Native MoE requires full TP*DP expert parallelism')
         return _legacy_fallback(ctx, 'native tables cover full TP*DP expert parallelism, not tensor-sharded experts')
@@ -79,16 +101,17 @@ def emit_native_components(ctx, bctx, lines, power_acc, layer_num, batch_id, bat
         raise ValueError('Native MoE needs one unambiguous catalog component binding')
     entry = next(iter(entries.values()))
     sp = sequence_parallel_moe(entry.get('sequence_parallel'), ctx.tp_size, dp)
+    width = ctx.config.get('moe_intermediate_size') or ctx.config['intermediate_size']
+    # The contract records the rank's expert width: I/TP with experts sharded.
     expected = dict(model=ctx.model, hardware=ctx.hardware, variant=ctx.perf_db['variant'],
                     global_experts=ctx.gate.E, global_top_k=ctx.gate.k,
                     hidden_dim=ctx.config['hidden_size'],
-                    intermediate_size=(ctx.config.get('moe_intermediate_size')
-                                       or ctx.config['intermediate_size']))
+                    intermediate_size=width // ctx.tp_size if ep_off else width)
     cache = ctx.perf_db.setdefault('native_moe_components', {})
     tables, domains = [], []
     for rank in range(ctx.dp_rank*ctx.local_ep, (ctx.dp_rank+1)*ctx.local_ep):
         target = MoeTarget(ctx.tp_size, dp, ctx.ep_total, rank, sp)
-        key = (ctx.tp_size, dp, rank, sp)
+        key = (ctx.tp_size, dp, ctx.ep_total, rank, sp)
         if key not in cache:
             try:
                 cache[key] = MoeComponentTable(root, target=vars(target), expected=expected)
@@ -98,6 +121,8 @@ def emit_native_components(ctx, bctx, lines, power_acc, layer_num, batch_id, bat
                 # Invalid contracts still raise instead of becoming a fallback.
                 cache[key] = None
         if cache[key] is None:
+            if ep_off:
+                _require_ep_off_table(ctx, f'no table for TP={ctx.tp_size}, DP=1, EP=1, rank 0')
             return _legacy_fallback(ctx, f'TP={ctx.tp_size}, DP={dp}, EP={ctx.ep_total}, rank={rank}')
         tables.append(cache[key])
         domains.append(target.token_domains(counts))
@@ -155,6 +180,11 @@ def emit_native_components(ctx, bctx, lines, power_acc, layer_num, batch_id, bat
                       shared_experts=h)
         parts.append((times, tuple(weights[name] for name in components),
                       tuple(widths[name] for name in components)))
+    if ep_off:
+        # Every TP rank runs the same shard of every expert on the same tokens,
+        # so rank 0's table prices each rank's block; the TP restore below is
+        # the all-reduce that sums their partial outputs.
+        parts = parts * ctx.tp_size
     group_size = ctx.ep_total if sp else dp
     if dp == 1:
         dispatch_dims = None

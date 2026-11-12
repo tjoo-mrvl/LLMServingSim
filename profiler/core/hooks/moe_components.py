@@ -47,17 +47,20 @@ class ComponentMeasurement:
     def __new__(cls, model_runner, target, local_budget):
         runner = single_moe_runner(model_runner)
         # The routed experts' own quant method picks the format (moe_quant):
-        # unquantized experts are rebuilt here at every EP degree, and an EP
-        # rank's quantized experts too, because the engine's own kernel was
-        # selected for EP1. A method no format covers, and quantized experts
-        # at EP1, keep the live engine's. Likewise an EP rank's shared expert
-        # is rebuilt at its TP width (moe_shared_expert); at EP1 the live
-        # path's wrapper measures it.
-        ep_rank = MoeTarget(**target).ep > 1
+        # unquantized experts are rebuilt here for every target, and so are
+        # quantized experts of a distributed target -- an EP rank, or a TP
+        # rank with expert parallelism off -- because the engine's own kernel
+        # was selected for the local TP1/DP1/EP1 engine. A method no format
+        # covers, and quantized experts of the local target, keep the live
+        # engine's. Likewise a distributed target's shared expert is rebuilt
+        # at its TP width (moe_shared_expert); locally the live path's wrapper
+        # measures it.
+        parsed = MoeTarget(**target)
+        distributed = (parsed.tp, parsed.dp, parsed.ep) != (1, 1, 1)
         fmt = expert_format(runner.routed_experts.quant_method, model_runner.vllm_config)
-        modular = fmt is not None and (not fmt.quantized or ep_rank)
+        modular = fmt is not None and (not fmt.quantized or distributed)
         if (not modular
-                or (getattr(runner, '_shared_experts', None) is not None and not ep_rank)
+                or (getattr(runner, '_shared_experts', None) is not None and not distributed)
                 or getattr(runner, 'routed_output_transform', None) is not None
                 or getattr(runner, 'routed_input_transform', None) is not None
                 or runner.moe_config.skip_final_all_reduce):

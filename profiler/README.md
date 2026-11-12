@@ -138,7 +138,7 @@ not run profiling, replace CSVs or certify eager timings as graph timings.
 | **precision / naming** | `--dtype`, `--kv-cache-dtype`, `--variant` |
 | **engine limits** | `--max-num-batched-tokens`, `--max-num-seqs`, `--block-size`, `--gpu-memory-utilization`, `--max-model-len` |
 | **model shape** | `--num-hidden-layers`, `--hf-override KEY=VALUE` (repeatable) |
-| **MoE parallelism** | Native DP1 components by default; `--dp` selects target degrees with EP=TP*DP; optional `--ep` filters those targets; `--moe-rounds` controls repetitions and `--moe-grid-factor` (default `2`) spaces all three expert axes; `--moe-backend` (`MOE_BACKEND`) is vLLM's expert-kernel flag for every engine and target, unset = vLLM's choice |
+| **MoE parallelism** | Native DP1 components by default; `--dp` selects target degrees with EP=TP*DP; optional `--ep` filters those targets, and `--ep 1` adds TP-sharded experts (EP off) at TP > 1, DP1; `--moe-rounds` controls repetitions and `--moe-grid-factor` (default `2`) spaces all three expert axes; `--moe-backend` (`MOE_BACKEND`) is vLLM's expert-kernel flag for every engine and target, unset = vLLM's choice |
 | **drafter (MTP)** | `--profile-mtp` (a flag — the engine boots at N=1 so the CSV holds one pass) |
 | **sampling policy** | `--grid-factor` (default `2`), `--cudagraph` (target serving JSON; acquisition stays eager) |
 | **attention grid** | `--attention-max-kv`, `--attention-chunk-factor`, `--attention-kv-factor`, `--attention-n-factor`, `--attention-decode-q-lens` |
@@ -175,7 +175,10 @@ Native MoE components use one physical GPU to emulate each deployment rank,
 preserving global expert IDs and top-k. MoE acquisition defaults to DP1;
 `DP_DEGREES="1,2"` adds local and DP+EP targets in the shell templates.
 `EP_DEGREES` (`--ep`) optionally filters their TP*DP values; omission keeps all.
-It does not infer TP/DP settings or enable tensor-sharded experts. Every explicit
+`1` also selects each TP > 1, DP1 target with expert parallelism off, its experts
+sharded over TP
+([details](../docs/docs/profiler/native-moe-components.md#expert-parallelism-off)).
+It does not infer TP/DP settings. Every explicit
 EP degree must match a target, using only `--tp-refresh` for a MoE slice.
 Other profiling categories keep the session's TP sweep unchanged.
 Contracts are immutable and resumable: use a new output root to remeasure,
@@ -195,8 +198,8 @@ routed experts' own vLLM quant method.
 The separately admitted
 [live local path](../docs/docs/profiler/native-moe-components.md#live-local-boundaries)
 retains native expert prepare/finalize and adds measured wrapper work.
-TP>1 means full EP, not tensor-sharded
-experts. The native backend is selected independently for each target.
+TP>1 means full EP unless `--ep 1` selects
+tensor-sharded experts. The native backend is selected independently for each target.
 The deferred-finalization guard reads vLLM's effective boolean property, not
 its request flag or method; unknown capability APIs are rejected. See the
 [native MoE guide](https://llmservingsim.ai/docs/profiler/native-moe-components)

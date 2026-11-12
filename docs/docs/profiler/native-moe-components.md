@@ -57,14 +57,16 @@ use `--tp 1,2 --tp-refresh 2`; the existing CLI still requires TP1 in its
 session list, but a slice measures only the selected degree.
 
 `--ep` accepts an optional comma-separated filter over those full-EP targets.
-Omit it to acquire every TP/DP combination. For example,
+Omit it to acquire every TP/DP combination at full EP. For example,
 `--tp 1,2 --dp 1,2 --ep 2` in a full profile acquires MoE components for TP1/DP2
 and TP2/DP1, both EP2; ordinary categories still run at TP1 and TP2.
 For a TP2-only MoE slice, use `--tp 1,2 --tp-refresh 2 --dp 1 --ep 2`.
-Every explicit EP degree must match the selected TP times DP; unmatched degrees
-fail before engine startup. EP selection does not infer additional TP/DP values
-or enable tensor-sharded experts. Both shell templates forward `TP_DEGREES`,
-`DP_DEGREES` and `EP_DEGREES` as `--tp`, `--dp` and `--ep`.
+Every explicit EP degree must match the selected TP times DP, except `1`, which
+also selects each TP > 1, DP1 target with
+[expert parallelism off](#expert-parallelism-off); unmatched degrees fail
+before engine startup. EP selection does not infer additional TP/DP values.
+Both shell templates forward `TP_DEGREES`, `DP_DEGREES` and `EP_DEGREES` as
+`--tp`, `--dp` and `--ep`.
 
 By default one process measures every rank of each target in turn, on one GPU.
 `--moe-ranks` (comma-separated, 0-based) restricts a MoE slice to those ranks.
@@ -290,6 +292,54 @@ unquantized (`Fp8Config`'s ignore list gives them `UnquantizedFusedMoEMethod`)
 take the unquantized modular path. A quant method no format matches keeps the
 live path. The FP8 dtype is the platform's (`current_platform.fp8_dtype()`), as
 vLLM's own weight casting writes it.
+
+## Expert parallelism off
+
+Without `--enable-expert-parallel`, vLLM does not distribute whole experts. Its
+`FusedMoEParallelConfig.make` gives the MoE layer the TP group instead: every
+GPU holds every expert at `1/TP` of its intermediate width, routes and runs all
+of the step's tokens, and `MoERunner` all-reduces the output (routed experts
+plus any shared expert) over TP once. This is the `ep_size: 1` layout of a
+TP > 1 cluster config, such as DeepSeek-R1 or Beam at TP8 without EP.
+
+`--ep 1` selects that target for each TP > 1, DP1 pair, as
+`MoeTarget(tp=N, dp=1, ep=1, rank=0)`:
+
+```bash
+python -m profiler slice deepseek-ai/DeepSeek-R1 --hardware H200 \
+  --tp 1,8 --tp-refresh 8 --group moe --dp 1 --ep 1
+```
+
+`profiler/profile-moe-ranks.sh` accepts `EP=1` at `DP=1` too, as one process.
+Without `--ep` only full-EP targets are planned. The ranks run identical
+shapes on identical tokens, so rank 0 is measured and stands for all of them.
+
+- **Configuration.** The rank's expert configuration is vLLM's own for that
+  layout: MoE `tp_size` N, EP 1, no expert parallelism, so vLLM derives the
+  `I/N` expert width and selects the expert kernel for it. A width that does not
+  divide by N is refused.
+- **Weights.** The seeded experts are `[E, 2I/N, H]` and `[E, H, I/N]`, all `E`
+  of them, in the format's checkpoint layout. Block FP8 needs `I/N` to be a
+  whole number of blocks: vLLM otherwise refines the block scales or pads the
+  shard, and neither is modelled, so it is refused. Compressed-tensors
+  per-channel scales are computed over the rank's own slice
+  (`scale_amax: rank_weight_slice`), so a `w2` row scale covers `I/N` columns
+  where a checkpoint's covers `I`; layout and shape match.
+- **Path.** Quantized experts and a shared expert take the modular path, as
+  for an EP > 1 rank, because the engine's own kernel was selected for its
+  local shapes. The shared expert is rebuilt at `1/N` width.
+- **Components.** `gate_routing` and `experts`, both on all tokens; the DP1
+  prepare and finalize boundaries are verified as for full EP.
+
+Serving uses the table for an instance with `ep_size: 1` at TP > 1 and no
+`dp_group`. Routing is the EP1 case: all tokens, the global distinct-expert
+count and `tokens × top-k` assignments. Each TP rank gets the same expert
+block, and `EXPERT END` carries the TP AllReduce of `[tokens, hidden]`. Such an
+instance has no legacy fallback: the whole-block `moe.csv` holds whole experts,
+which would charge every rank the full expert width and drop the all-reduce, so
+a missing table is an error naming the slice to run. Expert parallelism off at
+DP > 1, where vLLM all-gathers tokens across DP for the sharded experts, is
+refused.
 
 ## Shared experts on the modular path
 
@@ -562,15 +612,17 @@ channel selection or arbitrary ragged task schedule. Optional
 [collective links](../reference/cluster-config#collective-specific-links) change
 effective communication parameters without changing these tensor shapes.
 
-The modular adapter requires positive DP, full EP, linear expert placement and
-native modular experts with standard activation layout: unquantized, or vLLM FP8
-with block scales and dynamic activations at DP1. Its unquantized local and
+The modular adapter requires positive DP, full EP or expert parallelism off at
+DP1, linear expert placement and native modular experts with standard
+activation layout: unquantized, or vLLM FP8 at DP1 (block scales with dynamic
+activations, or compressed-tensors per-channel scales with per-token
+activations). Its unquantized local and
 DP+EP contracts remain unchanged. The live adapter requires TP1/DP1/EP1 and
 standard token layout; monolithic kernels must expose verifiable native routing
 replay. Quantization or shared experts alone are not rejection conditions, but
 an unsupported API, deferred finalization, input-weighted routing, fused shared
 gate, padded hidden dimensions, biased or redundant experts, LoRA, EPLB or
-tensor-sharded experts still fails explicitly. No removed whole-block acquisition
+tensor-sharded experts at DP > 1 still fails explicitly. No removed whole-block acquisition
 is substituted. New tables admit rank-level N/A/M variation but do not resolve
 arbitrary within-rank expert histograms or establish trained-routing accuracy.
 No coverage of other models, hardware or execution paths should be inferred

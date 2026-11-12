@@ -7,7 +7,9 @@
 #     MODEL=Qwen/Qwen3-30B-A3B-Instruct-2507 HARDWARE=RTXPRO6000 TP=2 \
 #         ./profiler/profile-moe-ranks.sh
 #
-# The target is TP x DP with EP = TP * DP, vLLM's full expert parallelism.
+# The target is TP x DP with EP = TP * DP, vLLM's full expert parallelism, or
+# EP=1 at DP=1, expert parallelism off: every rank holds every expert at 1/TP
+# width, and one process measures rank 0, which stands for all of them.
 # Each EP rank is measured by `slice --group moe --moe-ranks` on one physical
 # GPU. Every visible GPU (CUDA_VISIBLE_DEVICES, else every GPU nvidia-smi
 # lists) runs one process; with G GPUs and more ranks than that, GPU i measures
@@ -44,9 +46,10 @@ for name in TP DP; do
     fi
 done
 EP="${EP:-$(( TP * DP ))}"
-# --ep only selects a TP x DP target; it never changes how experts are sharded.
-if [[ "$EP" != "$(( TP * DP ))" ]]; then
-    echo "ERROR: EP=$EP must equal TP*DP=$(( TP * DP ))" >&2
+# --ep selects the target: EP=TP*DP is full expert parallelism, EP=1 at DP=1
+# expert parallelism off. It never changes how a target shards its experts.
+if [[ "$EP" != "$(( TP * DP ))" ]] && ! [[ "$EP" == 1 && "$DP" == 1 ]]; then
+    echo "ERROR: EP=$EP must equal TP*DP=$(( TP * DP )), or be 1 at DP=1" >&2
     exit 2
 fi
 

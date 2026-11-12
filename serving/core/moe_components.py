@@ -242,7 +242,8 @@ class MoeComponentTable:
                 or contract.get('local_experts') != len(placement.local_global_ids)):
             raise ValueError('MoE expert ownership differs from the target rank')
         parallel = contract['expert_parallel_config']
-        expected_parallel = dict(tp_size=1,tp_rank=0,pcp_size=1,pcp_rank=0,
+        # tp_size is vLLM's MoE TP: TP with expert parallelism off, else 1.
+        expected_parallel = dict(tp_size=target.moe_tp,tp_rank=0,pcp_size=1,pcp_rank=0,
             dp_size=target.dp,dp_rank=target.dp_rank,ep_size=target.ep,ep_rank=target.rank,
             sp_size=target.tp if target.sequence_parallel else 1,use_ep=target.ep > 1,
             all2all_backend='allgather_reducescatter',enable_eplb=False)

@@ -101,8 +101,12 @@ class SamplingPlan:
         return value
 
 
-def resolve_sampling(args, limits, tp, *, dp=1, meta=None, include_stable=False):
-    """Resolve target shapes from logical limits, never enlarged engine buffers."""
+def resolve_sampling(args, limits, tp, *, dp=1, ep=None, meta=None, include_stable=False):
+    """Resolve target shapes from logical limits, never enlarged engine buffers.
+
+    ``ep`` is the MoE target's EP degree, which matches serving observations
+    by scope; unset, a MoE model is planned at full expert parallelism.
+    """
     runtime = getattr(limits, 'sampling_runtime', None) or {}
     meta = meta or {}
     capability = runtime.get('compute_capability')
@@ -119,7 +123,8 @@ def resolve_sampling(args, limits, tp, *, dp=1, meta=None, include_stable=False)
     for target_tp in tps:
         for q in queries:
             scope = dict(tp_size=target_tp, pp_size=1, dp_size=dp,
-                         ep_size=target_tp*dp if _has_experts(args) else 1,
+                         ep_size=(1 if not _has_experts(args) else
+                                  ep if ep is not None else target_tp*dp),
                          max_num_seqs=limits.max_num_seqs,
                          max_num_batched_tokens=limits.max_num_batched_tokens,
                          num_speculative_tokens=q-1, block_size=limits.block_size,

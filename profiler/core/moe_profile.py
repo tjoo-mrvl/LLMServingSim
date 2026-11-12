@@ -384,32 +384,43 @@ def validate_request(arch, args):
 
 
 def resolve_targets(arch, args, tps):
-    """Plan full-EP targets and reject unsupported selections before engine boot."""
+    """Plan targets and reject unsupported selections before engine boot.
+
+    Every TP x DP pair gives its full-EP target (EP=TP*DP). ``--ep 1`` also
+    selects a TP > 1, DP1 pair's target with expert parallelism off (experts
+    sharded over TP, ``MoeTarget.moe_tp``); without ``--ep`` only full EP is
+    planned, so existing runs acquire nothing more.
+    """
     validate_request(arch, args)
     tps = tuple(tps)
     if not tps or any(type(tp) is not int or tp < 1 for tp in tps):
         raise ValueError("Native component target TP degrees must be positive integers")
     pairs = sorted({(tp, dp) for tp in tps for dp in args.dp_degrees})
+    deployments = [(tp, dp, tp*dp) for tp, dp in pairs]
     if args.ep_degrees is not None:
         requested = set(args.ep_degrees)
-        available = {tp*dp for tp, dp in pairs}
+        if 1 in requested:
+            deployments += [(tp, dp, 1) for tp, dp in pairs if tp > 1 and dp == 1]
+        available = {ep for _, _, ep in deployments}
         missing = requested - available
         if missing:
             raise ValueError(
                 f"Requested --ep degrees {sorted(missing)} do not match the selected "
                 f"TP*DP targets {sorted(available)}. Set --tp/--dp accordingly; "
                 "a MoE slice uses --tp-refresh, not every session TP degree. "
-                "Only full expert parallelism (EP=TP*DP) is supported.")
-        pairs = [(tp, dp) for tp, dp in pairs if tp*dp in requested]
+                "Full expert parallelism (EP=TP*DP) and, at DP1, expert parallelism "
+                "off (EP=1) are supported.")
+        deployments = sorted({d for d in deployments if d[2] in requested})
     entry = next(iter(arch.catalog.moe.values()))
     # Resolved for every pair before any probing, so an unaudited flag stops
     # the request before work starts.
-    sp = {(tp, dp): sequence_parallel_moe(entry.sequence_parallel, tp, dp) for tp, dp in pairs}
+    sp = {(tp, dp): sequence_parallel_moe(entry.sequence_parallel, tp, dp)
+          for tp, dp, _ in deployments}
     experts, _ = probe_moe_params(text_config(args.model_config))
-    if any(tp*dp > experts for tp, dp in pairs):
+    if any(ep > experts for _, _, ep in deployments):
         raise ValueError("Requested EP degree exceeds the global expert count")
-    targets = [MoeTarget(tp, dp, tp*dp, rank, sp[(tp, dp)])
-               for tp, dp in pairs for rank in range(tp*dp)]
+    targets = [MoeTarget(tp, dp, ep, rank, sp[(tp, dp)])
+               for tp, dp, ep in deployments for rank in range(ep)]
     ranks = getattr(args, 'moe_ranks', None)
     if ranks is not None:
         if (not ranks or any(type(rank) is not int or rank < 0 for rank in ranks)):
@@ -537,7 +548,7 @@ def run_components(arch_path, args, tps, variant_root, *, kv_cache_memory_bytes=
             block_size=effective.cache_config.block_size,
             num_gpu_blocks=effective.cache_config.num_gpu_blocks)
         for target in targets:
-            plan = resolve_sampling(args, limits, target.tp, dp=target.dp,
+            plan = resolve_sampling(args, limits, target.tp, dp=target.dp, ep=target.ep,
                                     meta=read_bundle(variant_root))
             physical_budget = physical_token_budget(plan, budget)
             native = llm.collective_rpc('moe_component_initialize',

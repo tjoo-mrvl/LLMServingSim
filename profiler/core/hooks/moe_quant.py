@@ -282,6 +282,16 @@ class Fp8Experts(UnquantizedExperts):
             GroupShape, create_fp8_quant_key, kFp8Dynamic128Sym)
 
         scales = weights.scales
+        # A TP shard that splits checkpoint blocks makes vLLM refine the block
+        # scales or pad the shard, editing the config in place
+        # (refine_fp8_moe_block_shape, pad_tp_shard_to_weight_blocks). Neither
+        # is modelled, so refuse before the oracle can change the config.
+        block_n, block_k = scales.weight_block_size
+        inter = config.intermediate_size_per_partition
+        if config.moe_parallel_config.tp_size > 1 and (inter % block_n or inter % block_k):
+            raise NotImplementedError(
+                f"The TP shard's expert width {inter} splits {block_n}x{block_k} FP8 blocks, "
+                "which vLLM refines or pads; neither is covered")
         block, refine = resolve_fp8_moe_weight_block_shape(
             config, list(scales.weight_block_size), kFp8Dynamic128Sym,
             scales.checkpoint_serialized)
@@ -474,8 +484,12 @@ class CompressedTensorsFp8Experts(Fp8Experts):
         Every weight row (output channel) gets the scale ``amax / 448`` the
         checkpoint carries, written by vLLM's ``per_block_cast_to_fp8`` with a
         one-row block spanning all columns. Gate and up rows have their own
-        scales either way, so ``shards`` changes nothing. Experts are cast one
-        at a time to bound the temporary memory.
+        scales either way, so ``shards`` changes nothing. The amax is over the
+        rank's own slice: with experts sharded over TP, a checkpoint's ``w2``
+        row scale covers all ``I`` columns while the rank holds ``I/tp`` of
+        them, so the values differ slightly from a checkpoint's while layout
+        and shape match. Experts are cast one at a time to bound the
+        temporary memory.
         """
         import torch
         from vllm.utils.deep_gemm import per_block_cast_to_fp8
@@ -528,7 +542,7 @@ class CompressedTensorsFp8Experts(Fp8Experts):
 
     def recipe(self):
         return dict(values='seeded_randn_0.01', quantization='per_output_channel_cast_to_fp8',
-                    scale_format='float32',
+                    scale_format='float32', scale_amax='rank_weight_slice',
                     output_check=dict(reference='fp32_dequantized_local_experts',
                                       relative_frobenius_tolerance=self.output_tolerance))
 

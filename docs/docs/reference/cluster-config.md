@@ -300,7 +300,7 @@ separate CLI default and is not inherited from hardware data.
 | `num_npus` | int | inferred from `tp_size * pp_size` | Total GPUs for this instance |
 | `tp_size` | int | inferred from `num_npus // pp_size` | Tensor-parallel degree |
 | `pp_size` | int | `1` | Pipeline-parallel degree |
-| `ep_size` | int | `tp_size` (MoE) / `1` (dense) | Expert-parallel degree |
+| `ep_size` | int | `tp_size` (MoE) / `1` (dense) | Expert-parallel degree. `1` at `tp_size > 1` without `dp_group` is expert parallelism off: experts sharded over TP, simulated from a native table acquired with `--ep 1` ([details](../profiler/native-moe-components#expert-parallelism-off)) |
 | `dp_group` | string \| null | `null` | Group ID. Instances with the same string form one data-parallel group, wave-synchronized per iteration; for MoE they also share experts across the group |
 
 **Constraints:**

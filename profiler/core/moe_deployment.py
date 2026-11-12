@@ -54,6 +54,16 @@ def sequence_parallel_moe(declared, tp, dp):
 
 @dataclass(frozen=True)
 class MoeTarget:
+    """One rank of a MoE deployment: full expert parallelism (``ep = tp*dp``)
+    or, at DP1, expert parallelism off (``ep = 1``, ``tp > 1``).
+
+    With expert parallelism off vLLM shards every expert's intermediate width
+    over TP instead (``FusedMoEParallelConfig.make`` without
+    ``enable_expert_parallel``): each rank holds all experts at ``I/tp``, runs
+    every token, and the runner all-reduces the output over TP. The ranks are
+    identical, so rank 0 stands for all of them. At DP > 1 vLLM adds an
+    all-gather/reduce-scatter dispatch for that layout, which is not covered.
+    """
     tp: int
     dp: int
     ep: int
@@ -64,14 +74,20 @@ class MoeTarget:
         for value in (self.tp, self.dp, self.ep):
             if type(value) is not int or value < 1:
                 raise ValueError("Parallel degrees must be positive integers")
-        if self.ep != self.tp * self.dp:
-            raise ValueError("Only full expert parallelism is covered")
+        if self.ep != self.tp * self.dp and not (self.ep == 1 and self.dp == 1):
+            raise ValueError("Only full expert parallelism, or expert parallelism off at DP1, "
+                             "is covered")
         if type(self.rank) is not int or not 0 <= self.rank < self.ep:
             raise ValueError("Invalid target EP rank")
         if type(self.sequence_parallel) is not bool:
             raise ValueError("Sequence parallelism must be explicit")
         if self.sequence_parallel and (self.tp == 1 or self.dp == 1):
             raise ValueError("This sequence-parallel path requires TP and DP")
+
+    @property
+    def moe_tp(self):
+        """vLLM's MoE ``tp_size``: TP with expert parallelism off, else 1."""
+        return self.tp if self.ep == 1 else 1
 
     @property
     def dp_rank(self):
@@ -118,16 +134,28 @@ class MoeTarget:
             raise ValueError("Resolve from an unsharded live configuration, not a sliced checkpoint")
         if unsharded_config.num_experts < self.ep:
             raise ValueError("Ranks without any physical experts are not covered")
+        sharded = {}
+        if self.moe_tp > 1:
+            # vLLM's __post_init__ derives the rank's I/tp; the unpadded copy
+            # is derived from it only when unset, as vLLM's layer leaves it.
+            if unsharded_config.intermediate_size % self.moe_tp:
+                raise ValueError(f"Expert width {unsharded_config.intermediate_size} does not "
+                                 f"divide by TP={self.moe_tp}")
+            if (unsharded_config.intermediate_pad is not None
+                    or unsharded_config.intermediate_size_per_partition_unpadded
+                    != unsharded_config.intermediate_size):
+                raise NotImplementedError("Padded expert widths need vLLM's own TP sharding")
+            sharded = dict(intermediate_size_per_partition_unpadded=None)
         local_e, mapping, _ = determine_expert_map(self.ep, self.rank,
                                                   unsharded_config.num_experts, "linear")
         parallel = FusedMoEParallelConfig(
-            tp_size=1, tp_rank=0, pcp_size=1, pcp_rank=0,
+            tp_size=self.moe_tp, tp_rank=0, pcp_size=1, pcp_rank=0,
             dp_size=self.dp, dp_rank=self.dp_rank, ep_size=self.ep, ep_rank=self.rank,
             sp_size=self.tp if self.sequence_parallel else 1,
             use_ep=self.ep > 1, all2all_backend="allgather_reducescatter", enable_eplb=False)
         maximum = self.token_domains((local_token_budget,) * self.dp)["expert_rows"]
         cfg = replace(unsharded_config, moe_parallel_config=parallel,
-                      num_local_experts=local_e, max_num_tokens=maximum)
+                      num_local_experts=local_e, max_num_tokens=maximum, **sharded)
         assert cfg.num_experts == unsharded_config.num_experts
         assert cfg.experts_per_token == unsharded_config.experts_per_token
         metadata = dict(target=asdict(self), expert_parallel_config=asdict(parallel),

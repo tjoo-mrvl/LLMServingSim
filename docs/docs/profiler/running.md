@@ -218,8 +218,11 @@ For supported native execution contracts, MoE acquisition defaults to
 [native components](./native-moe-components) at DP1, preserving global expert
 IDs and top-k. `--dp` selects other target degrees for `profile` or
 `slice --group moe`; EP is TP*DP. Optional `--ep` filters those full-EP targets;
-omission keeps all, and unmatched degrees fail before engine startup. It does not
-infer TP/DP values or enable tensor-sharded experts. A MoE slice matches only
+omission keeps all, and unmatched degrees fail before engine startup. `--ep 1`
+also selects each TP > 1, DP1 target with expert parallelism off, its experts
+sharded over TP
+([Expert parallelism off](./native-moe-components#expert-parallelism-off)).
+It does not infer TP/DP values. A MoE slice matches only
 `--tp-refresh`; other categories retain their ordinary TP sweep.
 Each rank is emulated on one physical GPU, with communication modeled separately.
 `slice --group moe` also accepts `--moe-ranks` to measure only some EP ranks, so
@@ -239,7 +242,7 @@ For a mixed dense/MoE `profile-all.sh` job list, put explicit `--dp`/`--ep`
 (and any `--moe-backend`) in each MoE job's extra arguments, not global variables
 that also reach dense jobs.
 Modular DP1 omits verified no-op prepare/finalize and DP collectives;
-TP>1 still means full EP, not tensor-sharded experts.
+at TP>1 it means full EP unless `--ep 1` selects tensor-sharded experts.
 The live local adapter requires TP1/DP1/EP1 and retains native quantized or shared
 expert execution only after capability and output-reference checks. Its extra
 wrapper component includes surrounding shared/latent work. These rows sum unique
@@ -731,7 +734,7 @@ flags for any non-empty value, including `0`; unset them to disable.
 | `--num-hidden-layers` | category/checkpoint-derived minimal stack | `NUM_HIDDEN_LAYERS` |
 | `--hf-override KEY=VALUE` | none | `HF_OVERRIDES` (array) |
 | `--dp` | automatic DP1 for MoE acquisition | `DP_DEGREES` |
-| `--ep` | all full-EP targets (TP*DP); optional comma-separated filter | `EP_DEGREES` |
+| `--ep` | all full-EP targets (TP*DP); optional comma-separated filter, where `1` also selects EP off at TP > 1, DP1 | `EP_DEGREES` |
 | `--moe-rounds` | `3` | `MOE_ROUNDS` |
 | `--moe-grid-factor` | `2.0` | `MOE_GRID_FACTOR` |
 | `--grid-factor` | `2.0` | `GRID_FACTOR` |
