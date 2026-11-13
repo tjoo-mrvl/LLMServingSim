@@ -2069,7 +2069,8 @@ to that event, not by 1 ms, and the grid above no longer holds.
   (`max_in_flight` = MNBT x 2 with async, else x 1; `max_model_len` = `max_position_embeddings`),
   and a prefix hit is the full groups' prefix cut to where the `cdiv(window - 1, block_size)`
   preceding sliding blocks are cached in every sliding group, keyed `(group, hash)`.
-  `require_hybrid_kv_support` refuses PP>1, P/D, `--prefix-storage`, speculative decoding
+  `require_hybrid_kv_support` refuses PP>1, P/D, `--prefix-storage CPU`/`CXL` (the CLI's
+  default is the string `'None'`, passed on as `None`), speculative decoding
   and attention offloading for such a model. Other models keep the single block table;
   the module self-test covers the hybrid rules
 - `calculate_sizes(parallel=)` computes per-layer tensor sizes — `parallel` is TP for dense

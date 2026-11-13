@@ -447,7 +447,9 @@ def _build_instance_runtime_configs(instances, args, dtype_to_bits):
         # which models the NPU cache of one engine only.
         require_hybrid_kv_support(
             instance["model_name"], pp_size=instance.get("pp_size", 1),
-            pd_type=instance.get("pd_type"), prefix_storage=args.prefix_storage,
+            pd_type=instance.get("pd_type"),
+            # The CLI's no-storage choice is the string 'None'.
+            prefix_storage=None if args.prefix_storage == 'None' else args.prefix_storage,
             num_speculative_tokens=cfg["num_speculative_tokens"] or 0,
             attention_offloading=enable_attn_offloading)
         hardware = load_hardware_yaml(instance["hardware"]) or {}

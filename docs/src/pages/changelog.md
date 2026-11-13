@@ -391,7 +391,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   since a step still in flight reads them. The full-sequence admission gate caps a
   sliding group at vLLM's per-request reservation, and a prefix hit has to suit every
   group: the full layers' cached prefix, cut to where the window's preceding blocks are
-  still cached. Pipeline parallelism, P/D, `--prefix-storage`, speculative decoding and
+  still cached. Pipeline parallelism, P/D, `--prefix-storage CPU`/`CXL`, speculative decoding and
   attention offloading are refused at startup for such a model. Models without
   sliding-window layers keep their single block table, so no recorded result moves.
   The KV cache manager's self-test checks each rule on hand-derived cases, and Beam at

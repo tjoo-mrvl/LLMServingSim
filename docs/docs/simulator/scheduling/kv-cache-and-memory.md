@@ -263,7 +263,7 @@ simulator does the same.
   blocks are indexed, so vLLM 0.33's partial-block hits are not modelled.
 
 The manager models one engine's NPU cache. Pipeline parallelism, P/D
-disaggregation, `--prefix-storage`, speculative decoding and attention
+disaggregation, `--prefix-storage CPU`/`CXL`, speculative decoding and attention
 offloading are refused at startup for such a model. Models without sliding
 layers keep the single block table above.
 
