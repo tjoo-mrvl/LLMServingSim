@@ -475,7 +475,8 @@ memory either (see
 ## Preview or rebuild skew calibration without a GPU
 
 `python -m profiler plan-skew MODEL --hardware HARDWARE --tp 1` streams the
-same acquisition plan using saved engine limits, reporting family/query
+same acquisition plan using saved engine limits, read from the folder `profile`
+writes for the same flags (`--kv-cache-dtype fp8` selects the `-kvfp8` one), reporting family/query
 coverage, automatic reference-selected support additions, unresolved lookup
 cell deficits and remaining cases. The live run rechecks actual capacity. This
 preview cannot determine whether a GPU is available. Both this preview and

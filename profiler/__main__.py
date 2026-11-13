@@ -843,10 +843,10 @@ def main(argv: list[str] | None = None) -> int:
         from profiler.core.categories import _entry_dict
         from profiler.core.hooks.capture_scope_contract import contexts_from_architecture
         from types import SimpleNamespace
-        from serving.core.trace_generator import resolve_variant
         import dataclasses
         import yaml
-        variant = profile_args.variant or resolve_variant(model_config)
+        # The folder ``profile`` wrote for these flags, --kv-cache-dtype included.
+        variant = profile_args.effective_variant
         root = Path(ns.out_root) / profile_args.hardware / hf_id / variant
         metadata = yaml.safe_load((root / "meta.yaml").read_text())
         effective = metadata["engine_effective"]

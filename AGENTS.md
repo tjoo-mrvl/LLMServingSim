@@ -2435,6 +2435,13 @@ not just the fields read by simulator sizing. MiniMax-M3 and Kimi-K3 preserve
 their nested text wrappers; the shipped Qwen text tower uses its native flat
 text configuration. Do not flatten or prune a different family by analogy.
 
+Beam's copy differs from the checkpoint in one field: `kv_cache_scheme`
+declares the FP8 KV cache its vLLM recipe serves with (`--kv-cache-dtype fp8`),
+because the simulator takes no dtype input (upstream's FP8-KV example). Profile
+it with `--kv-cache-dtype fp8` as well: the profiler's `effective_variant` names
+the folder from the flag, not from a declared scheme, while serving's
+`resolve_variant` reads the scheme. `plan-skew` reads `effective_variant`.
+
 The simulator loads these via `get_config(model_name)` in `utils.py`.
 `get_source_config(model_name)` retains the original wrapper for independent
 native-profile validation. Preserve its cache boundary: the flattened simulator

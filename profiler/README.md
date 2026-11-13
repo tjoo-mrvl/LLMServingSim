@@ -160,7 +160,8 @@ Changed acquisition identities require fresh measurements, not renamed rows.
 
 The table covers `profile`, `slice`, `coverage` and `plan-skew`; not every
 accepted option affects every command. `plan-skew` reads saved engine limits
-and does not boot an engine. `--dp` and `--ep` are valid only for `profile` or
+from the folder `profile` writes for the same flags, `--variant`, `--dtype` and
+`--kv-cache-dtype` included, and does not boot an engine. `--dp` and `--ep` are valid only for `profile` or
 `slice --group moe`, and `--moe-ranks` only for `slice --group moe`;
 `--profile-mtp` with `slice` requires `--group mtp`.
 

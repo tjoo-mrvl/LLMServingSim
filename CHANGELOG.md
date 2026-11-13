@@ -290,7 +290,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 - Beam-1.0 can be profiled on vLLM 0.33: a catalog, `profiler/models/beam.yaml`,
   and two model configs, `reflection/Beam-1.0-501B-A23B-FP8` (the checkpoint's
-  `config.json` unchanged) and `reflection/Beam-1.0-6L16E`, a reduced BF16 Beam
+  `config.json`, declaring the FP8 KV cache of its vLLM recipe; see below) and
+  `reflection/Beam-1.0-6L16E`, a reduced BF16 Beam
   (6 layers, 16 experts) for rehearsing on one 24 GB GPU. Beam launches most
   per-layer work from Triton functions, not modules, so the catalog binds the
   Q/K norm with RoPE or SSMax, the attention output gate, the dense MLP's
@@ -362,6 +363,22 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   every other config declares a floating dtype, and Kimi-K3's MXFP4 compressed-tensors
   scheme stays refused. See
   [KV cache and memory → Model weights per GPU](https://llmservingsim.ai/docs/simulator/scheduling/kv-cache-and-memory#1-model-weights-per-gpu).
+
+- `reflection/Beam-1.0-501B-A23B-FP8` declares an FP8 KV cache in its
+  `quantization_config.kv_cache_scheme` (8-bit float, per tensor, symmetric),
+  carrying the `--kv-cache-dtype fp8` of Beam's vLLM recipe, which the checkpoint
+  leaves to the flag. The simulator takes no dtype input, so the cache precision
+  comes from the config, as the FP8 KV cache example describes: it reads the
+  `compressed-tensors-kvfp8` bundle and sizes the cache at one byte per element.
+  vLLM treats the declaration as it treats the flag, and with no KV scales in a
+  checkpoint both use unit scales. Profile Beam with `--kv-cache-dtype fp8`, since
+  the profiler names its folder from the flag. `profiler plan-skew` now reads the
+  folder `profile` writes for the same flags, so `--kv-cache-dtype`, `--dtype` and
+  `--variant` select it as they do for `profile`; it used to ignore all but
+  `--variant`. Serving names an `fp8_e5m2` KV variant `-kvfp8e5m2`, as the profiler
+  does. The FP8 KV cache example's config excerpt now carries the `strategy` and
+  `symmetric` fields vLLM requires. See
+  [FP8 KV cache](https://llmservingsim.ai/docs/examples/memory-tiers/fp8-kv-cache).
 
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch

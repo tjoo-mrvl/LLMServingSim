@@ -60,10 +60,11 @@ Two caches deliberately do **not** follow it:
 - A profile bundle with the matching **`-kvfp8` variant** for your
   `(hardware, model)` pair
 
-> ⚠️ **Nothing bundled today declares one.** Every config under
-> `configs/model/` leaves `quantization_config.kv_cache_scheme` unset,
-> and every bundle under `profiler/perf/` ships the `bf16` variant
-> only:
+> ⚠️ **No bundle for one is shipped.** Only
+> `reflection/Beam-1.0-501B-A23B-FP8` declares a
+> `quantization_config.kv_cache_scheme`, carrying its vLLM recipe's
+> `--kv-cache-dtype fp8`, and no profile of it is committed. Every bundle
+> under `profiler/perf/` ships the `bf16` variant only:
 >
 > | Hardware | Model | Variants shipped |
 > | --- | --- | --- |
@@ -86,10 +87,15 @@ fields that matter:
   "torch_dtype": "bfloat16",
   "quantization_config": {
     "quant_method": "compressed-tensors",
-    "kv_cache_scheme": {"type": "float", "num_bits": 8}
+    "kv_cache_scheme": {"type": "float", "num_bits": 8,
+                        "strategy": "tensor", "symmetric": true}
   }
 }
 ```
+
+vLLM accepts an 8-bit float scheme with a `tensor` (or `attn_head`)
+strategy and symmetric scales, and refuses anything else at startup.
+A checkpoint that ships no KV scales gets unit scales.
 
 `config_weight_dtype` reads `quant_method` first (on a quantized
 checkpoint the dtype fields describe the *activations*, not the

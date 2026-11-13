@@ -43,7 +43,7 @@ _DTYPE_SHORT = {
     "bfloat16": "bf16", "bf16": "bf16",
     "float16": "fp16", "half": "fp16", "fp16": "fp16",
     "float32": "fp32", "float": "fp32", "fp32": "fp32",
-    "fp8": "fp8", "fp8_e4m3": "fp8",
+    "fp8": "fp8", "fp8_e4m3": "fp8", "fp8_e5m2": "fp8e5m2",
     "int8": "int8", "int4": "int4",
 }
 

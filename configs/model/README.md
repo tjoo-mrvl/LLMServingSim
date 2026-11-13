@@ -103,7 +103,16 @@ See [native Kimi acquisition](../../docs/docs/profiler/output-bundle.md#native-k
 > `qwen3_5_text`. Every reader goes through `stack.text_config`, which
 > handles both.
 
-Beam's file is the checkpoint's `config.json` byte for byte. It declares no
+Beam's file is the checkpoint's `config.json` with one change: its
+`quantization_config.kv_cache_scheme` declares an FP8 KV cache (8-bit float,
+per tensor, symmetric), which the checkpoint leaves `null`. Beam's vLLM recipe
+serves with `--kv-cache-dtype fp8`, and the simulator takes no dtype input, so
+the cache precision has to come from the config: an FP8-KV run is an FP8-KV
+checkpoint (see the [FP8 KV cache example](../../docs/docs/examples/memory-tiers/fp8-kv-cache.md)).
+vLLM treats the declaration as it treats the flag, turning `auto` into `fp8`,
+and the bench runs the real checkpoint with the flag. Profile it with
+`--kv-cache-dtype fp8` too: the profiler names its folder from the flag, and
+the simulator then reads `compressed-tensors-kvfp8`. The file declares no
 `torch_dtype`, so vLLM resolves BF16 activations; its weights are
 compressed-tensors FP8. vLLM serves Beam from 0.33.0 on
 (`vllm/models/beam/nvidia/`), with `profiler/models/beam.yaml` as its catalog.
