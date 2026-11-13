@@ -2332,8 +2332,10 @@ MiniMax-M3's canonical `indexer` is resolved before the separate DeepSeek
 formula. Its index query and key-only cache use their independent BF16 dtype;
 its output is int32 `[tokens, local index heads, topk blocks]`. The trace passes
 exact prefill and decode cached histories through `kv_lens` for M3 `indexer`
-and `sparse_attention` only: the indexer sums them whole, while sparse attention
-sums `min(history, sparse_topk_blocks * sparse_block_size)` per request.
+and `sparse_attention` and for Beam's `sliding_attention` only: the indexer sums
+them whole, while sparse attention sums
+`min(history, sparse_topk_blocks * sparse_block_size)` per request and sliding
+attention `min(history, sliding_window)`.
 Do not reconstruct those histories from a floored decode mean or cap their
 sum once. These are logical query plus preexisting-cache bytes, not kernel
 DRAM transactions, workspace, capacity or causal-prefill read multiplicity.
@@ -2887,7 +2889,10 @@ These guards compare parameter bindings/layouts, available version counters,
 effective configuration and callable identities, not all device-memory contents.
 Do not describe them as bytewise weight checks or arbitrary CUDA-write detection.
 
-Keep gate dtype/width, model width and physical expert width explicit. Count unique
+Keep gate dtype/width, model width and physical expert width explicit. The
+modular contract adds `gate_weight_dtype` only when the router's weight dtype
+differs from the input dtype (Beam's fp32 `GateLinear`), so earlier contract
+identities are unchanged; serving checks the gate bytes against it. Count unique
 native weight/scale storage separately from all cloned bank storage; preserve
 storage aliases, offsets and strides. Bank allocation uses the actual processed
 bank footprint plus native workspace/free-memory reserve, not the unquantized

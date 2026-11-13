@@ -298,7 +298,13 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   SiLU-and-multiply, layer 0's input norm and the logit softcap as callables,
   and the per-layer sandwich norms as methods of `BeamDecoderLayer`. The
   sliding-window and full-attention kernels are separate typed entries, timed
-  on a one-per-type engine. `python -m serving` cannot run Beam yet. Checked
+  on a one-per-type engine. `python -m serving` runs it: each layer reads its
+  own type's attention table, sliding-window reads are capped at the window per
+  request, and the native MoE contract records Beam's fp32 router
+  (`gate_weight_dtype`, written only when the router's dtype differs from the
+  input's, so earlier contracts keep their identity). A reduced Beam profiled on
+  an A10G simulates 30 ShareGPT requests to completion, also with its KV pool cut
+  to 2,123 blocks (4 preemptions, no leaked blocks). Checked
   on an A10G with the reduced config: `profiler coverage` binds 99.6–99.8% of
   each regime's CUDA time, the rest being the model runner's unscoped input
   preparation; every entry's calls per forward match vLLM's source; and a dense

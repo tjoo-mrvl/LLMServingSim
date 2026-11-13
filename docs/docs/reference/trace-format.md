@@ -178,6 +178,16 @@ This selects the consumer coordinate without clipping producer rows, dense
 attention, indexer lookup or decode-history coordinates. Neither lookup rule
 reduces KV capacity or establishes whole-model deployment support.
 
+### Sliding-window logical bytes
+
+Beam's `sliding_attention` rows also receive each request's exact cached
+history and read `sum(min(h_i, W))` cached positions, where `W` is the config's
+`sliding_window`: histories of 100 and 3000 tokens with `W = 512` read 612
+positions, not 512. Its query and output are sized as GQA attention. The
+latency comes from the layer's own `sliding_attention` table, and KV capacity
+is the hybrid KV manager's
+([KV cache and memory](../simulator/scheduling/kv-cache-and-memory.md)).
+
 ## Memory locations
 
 The `input_loc`, `weight_loc`, and `output_loc` fields use one of:

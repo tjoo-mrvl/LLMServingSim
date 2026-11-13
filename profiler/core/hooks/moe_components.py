@@ -149,6 +149,12 @@ class ComponentMeasurement:
             gpu=dict(name=props.name, total_memory=props.total_memory,
                      capability=list(torch.cuda.get_device_capability(self.device))),
             excluded=['collectives', 'cpu_time', 'launch_gaps', 'shared_experts'])
+        if self.gate.weight.dtype != self.cfg.in_dtype:
+            # A router built at a dtype of its own (Beam's fp32 GateLinear), as
+            # the live contract records it: serving checks the measured bytes
+            # against this dtype. Absent, the gate is at the input dtype, which
+            # keeps every earlier contract's identity.
+            self.contract['gate_weight_dtype'] = str(self.gate.weight.dtype)
         if self.format.output_tolerance is not None:
             error = self._check_expert_output(gen)
             logging.getLogger(__name__).info(

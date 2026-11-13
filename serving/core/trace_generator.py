@@ -1471,10 +1471,12 @@ def _emit_layer(ctx, bctx, layer_name, lines, power_acc, batch_tag='NONE', layer
         inp, wt, out = calculate_sizes(ctx.model, layer_name, bctx.total_len,
                                        kv_len=kv_len_for_sizes,
                                        parallel=ctx.tp_size, fp=ctx.fp)
-    elif (layer_name in ("indexer", "sparse_attention")
-          and get_config(ctx.model).get("model_type") == "minimax_m3_vl"):
+    elif (layer_name == "sliding_attention"
+          or (layer_name in ("indexer", "sparse_attention")
+              and get_config(ctx.model).get("model_type") == "minimax_m3_vl")):
         # Preserve individual histories: the indexer scans each whole cache,
-        # while sparse attention caps each request before summing its reads.
+        # while sparse and sliding-window attention cap each request (at its
+        # selected blocks, at ``sliding_window``) before summing its reads.
         histories = [*bctx.batch.prefill_k_list, *bctx.batch.decode_k_list]
         inp, wt, out = calculate_sizes(ctx.model, layer_name, bctx.total_len,
                                        kv_lens=histories,

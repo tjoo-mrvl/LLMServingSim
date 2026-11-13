@@ -203,7 +203,10 @@ These boundaries provide measured work-duration replay, not a new full-model
 serving-accuracy claim.
 
 The contract separates original/gate width from the physical expert width and
-records the actual gate dtype, including FP32 routers. `expert_weight_bytes`
+records the actual gate dtype, including FP32 routers. The modular DP+EP and
+DP1 contracts record it as `gate_weight_dtype` only when it differs from the
+input dtype (Beam builds an FP32 `GateLinear`); without the field the gate is at
+the input dtype, so contracts measured before it keep their identity. `expert_weight_bytes`
 counts unique native weight/scale storage; `expert_bank_bytes` additionally counts
 native state that a conditioned clone must own. The bank allocation guard uses
 the latter plus native workspace and reserved free memory. It does not apply the

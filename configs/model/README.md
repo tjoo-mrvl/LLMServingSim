@@ -117,8 +117,8 @@ the simulator then reads `compressed-tensors-kvfp8`. The file declares no
 compressed-tensors FP8. vLLM serves Beam from 0.33.0 on
 (`vllm/models/beam/nvidia/`), with `profiler/models/beam.yaml` as its catalog.
 `python -m serving` sizes its weights (501.27B parameters) and its
-sliding-window KV cache, but cannot run Beam yet: its per-type attention
-lookups are not emitted.
+sliding-window KV cache, and runs it from a profiled bundle: sliding-window
+and full-attention layers each read their own attention table.
 
 `reflection/Beam-1.0-6L16E.json` is a reduced BF16 Beam for rehearsing on a
 single 24 GB GPU: the real config with `quantization_config` removed,
