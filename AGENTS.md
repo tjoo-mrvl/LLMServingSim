@@ -2058,6 +2058,20 @@ to that event, not by 1 ms, and the grid above no longer holds.
 - `block_pool.py` / `kv_cache_manager.py` own everything about which blocks exist and where.
   `memory_model.py` keeps the static sizing math and a byte-level view; `npu_used` is a
   property over the pool, so there is one ledger per tier
+- A model with `sliding_attention` layers and a `sliding_window` runs `HybridKVCacheManager`,
+  vLLM 0.33's hybrid manager: `memory_model.kv_cache_groups` mirrors
+  `_get_kv_cache_groups_uniform_page_size` (Beam: 5 sliding groups 9/9/9/8/8 + 1 full of 9),
+  the pool block is the largest group's pages, each group keeps a positional block list with
+  `None` for vLLM's null block, sliding blocks wholly below `processed - window + 1` are freed
+  before each allocation (`processed = num_computed_tokens - Request.num_in_flight_tokens`,
+  raised in `_build_batch`, lowered in `add_done`), the full-sequence gate caps a sliding
+  group at `cdiv(min(window - 1 + max_in_flight, max_model_len), block_size) + 1`
+  (`max_in_flight` = MNBT x 2 with async, else x 1; `max_model_len` = `max_position_embeddings`),
+  and a prefix hit is the full groups' prefix cut to where the `cdiv(window - 1, block_size)`
+  preceding sliding blocks are cached in every sliding group, keyed `(group, hash)`.
+  `require_hybrid_kv_support` refuses PP>1, P/D, `--prefix-storage`, speculative decoding
+  and attention offloading for such a model. Other models keep the single block table;
+  the module self-test covers the hybrid rules
 - `calculate_sizes(parallel=)` computes per-layer tensor sizes — `parallel` is TP for dense
   layers and EP for MoE experts. Uses `head_dim`, `q_dim`, `kv_dim`
 - MoE expert weights are sharded by `ep_size` (not `tp_size`)

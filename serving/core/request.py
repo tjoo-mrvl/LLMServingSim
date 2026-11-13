@@ -51,6 +51,11 @@ class Request:
         # working through a prefill chunk has no draft to verify, because the
         # drafter runs after a decode step.
         self.num_spec_scheduled = 0
+        # Tokens scheduled in batches that have not completed yet, vLLM's
+        # ``Request.num_in_flight_tokens``: raised when a batch is built and
+        # lowered in ``add_done``. A sliding window frees blocks only below the
+        # tokens actually processed (``HybridKVCacheManager``).
+        self.num_in_flight_tokens = 0
 
         # For prefix caching modeling
         self.input_hash_ids = input_hash_ids

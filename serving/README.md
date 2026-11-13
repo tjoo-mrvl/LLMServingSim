@@ -430,6 +430,12 @@ every Nth hash of the same chain, so all tiers share one key space and a single 
 both the NPU hit and the lower-tier hit. Recall from a lower tier is charged; the
 write-through is reported for energy only, matching vLLM's `OffloadingConnector`, which
 defers it to the next engine step on a dedicated stream.
+`HybridKVCacheManager` replaces it for a model with sliding-window layers: vLLM's KV cache
+groups (`memory_model.kv_cache_groups`) share the NPU pool, each with its own block list; a
+sliding group frees blocks below its window on the processed-token basis
+(`Request.num_in_flight_tokens`); admission caps a sliding group as vLLM does; and a prefix
+hit must suit every group. Such a model refuses PP, P/D, prefix storage, speculative decoding
+and attention offloading at startup.
 
 ### `trace_generator.py`
 

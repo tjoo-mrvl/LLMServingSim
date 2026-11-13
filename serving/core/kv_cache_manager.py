@@ -29,7 +29,13 @@ charged. The write-through (NPU -> lower tier) is not: vLLM's own
 dedicated stream precisely so it cannot delay token generation, so its bytes are
 reported for energy accounting only. Eviction from the NPU costs nothing --
 either the data is a finished request's cache, or a copy already exists below.
+
+A model with sliding-window layers uses :class:`HybridKVCacheManager`, vLLM
+0.33's hybrid manager for full plus sliding-window attention, on the NPU tier
+only.
 """
+
+from dataclasses import dataclass
 
 from .block_pool import NONE_HASH, BlockPool, Device
 
@@ -436,6 +442,274 @@ class TieredKVCacheManager:
         return all(p.is_free() for p in [self.npu_pool] + self.lower_pools)
 
 
+@dataclass(frozen=True)
+class KVCacheGroup:
+    """One of vLLM's KV cache groups: decoder layers sharing a block table.
+
+    ``sliding_window`` is None for full attention. ``layers`` are decoder
+    layer indices; every group's block is ``len(layers)`` layers' pages of one
+    shared pool (``memory_model.kv_cache_groups``).
+    """
+    sliding_window: object
+    layers: tuple
+
+
+class HybridKVCacheManager(TieredKVCacheManager):
+    """vLLM 0.33's hybrid KV cache manager for full plus sliding-window layers.
+
+    Ports the parts of ``kv_cache_coordinator.HybridKVCacheCoordinator`` and
+    ``single_type_kv_cache_manager`` (``FullAttentionManager``,
+    ``SlidingWindowManager``) that such a model runs through, on the NPU tier:
+
+    * every group keeps its own positional block list, drawing blocks from the
+      one shared pool; a sliding group's entries wholly below its window are
+      ``None``, vLLM's null block, and hold no memory
+    * before each allocation, ``remove_skipped_blocks`` frees a sliding group's
+      blocks wholly below ``processed - window + 1`` on the processed-token
+      basis (``num_computed_tokens - num_in_flight_tokens``): in-flight steps
+      still read them. The tail-first walk stops at the first null, as vLLM's
+      ``_remove_blocks_in_range`` does
+    * a group needs ``cdiv(tokens, block_size) - max(skipped, held)`` new
+      blocks, summed over groups, all or nothing; the full-sequence gate caps a
+      sliding group at ``SlidingWindowSpec.max_admission_blocks_per_request``
+    * a prefix hit is the longest one every group accepts: the full groups'
+      cached prefix, then a sliding window needs the ``cdiv(window - 1,
+      block_size)`` blocks just before the hit cached in all its groups
+      (``SlidingWindowManager.find_longest_cache_hit``); with one full type and
+      one sliding type one pass converges
+    * the prefix index keys a block by ``(group, hash)``, as vLLM's
+      ``BlockHashWithGroupId`` does
+
+    Only full blocks are indexed, as everywhere in the simulator; vLLM 0.33's
+    partial-block hits are not modelled. Prefix-storage tiers, P/D, pipeline
+    parallelism, speculative decoding and attention offloading are refused for
+    these models at startup (``memory_model.require_hybrid_kv_support``).
+    """
+
+    def __init__(self, block_size, npu_pool, groups, max_in_flight_tokens, max_model_len,
+                 enable_caching=True):
+        super().__init__(block_size, npu_pool, (), enable_caching=enable_caching)
+        self.groups = tuple(groups)
+        self.full = [i for i, g in enumerate(self.groups) if g.sliding_window is None]
+        self.sliding = [i for i, g in enumerate(self.groups) if g.sliding_window is not None]
+        windows = {self.groups[i].sliding_window for i in self.sliding}
+        if not self.full or len(windows) != 1:
+            # vLLM's find_longest_cache_hit supports full attention plus one
+            # other type; that is the case modelled here.
+            raise NotImplementedError("The hybrid KV manager needs full attention plus one "
+                                      "sliding window")
+        self.window = windows.pop()
+        # SlidingWindowManager._contiguous_blocks_for_hit, without EAGLE.
+        self.window_hit_blocks = cdiv(self.window - 1, block_size)
+        # SlidingWindowSpec.max_admission_blocks_per_request: the window plus
+        # the tokens in flight, whose blocks are freed only once processed.
+        self.sliding_admission_blocks = cdiv(
+            min(self.window - 1 + max_in_flight_tokens, max_model_len), block_size) + 1
+
+    def _skipped_blocks(self, group, num_tokens):
+        """``get_num_skipped_tokens(num_tokens) // block_size`` for ``group``."""
+        window = self.groups[group].sliding_window
+        if window is None:
+            return 0
+        return max(0, num_tokens - window + 1) // self.block_size
+
+    def _group_lists(self, req):
+        return self.req_to_blocks.setdefault(req.id, [[] for _ in self.groups])
+
+    # -------------------- lookup --------------------
+
+    def get_computed_blocks(self, req):
+        """Longest prefix every group can resume from, as ``(hits, tokens, 0)``.
+
+        ``hits`` holds one positional list per group, ``None`` where a sliding
+        group's block is below the window and need not be cached.
+        """
+        empty = ([[] for _ in self.groups], 0, 0)
+        if not self.enable_caching:
+            return empty
+        hashes = request_block_hashes(req, self.block_size)
+        if not hashes:
+            return empty
+        max_blocks = (req.num_tokens_reached - 1) // self.block_size
+        pool = self.npu_pool
+
+        # Full attention: every full group must hold the block (one hash walk).
+        full_hits = {g: [] for g in self.full}
+        for block_hash in hashes[:max_blocks]:
+            blocks = [pool.get_cached_block((g, block_hash)) for g in self.full]
+            if any(block is None for block in blocks):
+                break
+            for g, block in zip(self.full, blocks):
+                full_hits[g].append(block)
+        hit = len(full_hits[self.full[0]])
+
+        # Sliding window, within that length: search right to left for the
+        # contiguous run the window needs, cached in every sliding group.
+        sliding_hits = {g: [None] * hit for g in self.sliding}
+        run = 0
+        found = False
+        for i in range(hit - 1, -1, -1):
+            blocks = [pool.get_cached_block((g, hashes[i])) for g in self.sliding]
+            if any(block is None for block in blocks):
+                run = 0
+                continue
+            for g, block in zip(self.sliding, blocks):
+                sliding_hits[g][i] = block
+            run += 1
+            if run >= self.window_hit_blocks:
+                hit = i + run
+                found = True
+                break
+        if not found:
+            # The run reaching block 0 counts even when shorter than the window.
+            hit = run
+        hits = [None] * len(self.groups)
+        for g in self.full:
+            hits[g] = full_hits[g][:hit]
+        for g in self.sliding:
+            hits[g] = sliding_hits[g][:hit]
+        return hits, hit * self.block_size, 0
+
+    # -------------------- allocation --------------------
+
+    def _num_blocks_to_allocate(self, req, num_tokens, new_computed_blocks,
+                                total_computed=0, admission_cap=False):
+        """Blocks the pool must hand over, summed over groups. Port of the
+        coordinator's ``get_num_blocks_to_allocate`` over each group's
+        ``SingleTypeKVCacheManager.get_num_blocks_to_allocate``."""
+        lists = self.req_to_blocks.get(req.id) or [[] for _ in self.groups]
+        hits = new_computed_blocks or [[] for _ in self.groups]
+        need = 0
+        for g in range(len(self.groups)):
+            required = cdiv(num_tokens, self.block_size)
+            if admission_cap and g in self.sliding:
+                required = min(required, self.sliding_admission_blocks)
+            held = len(lists[g])
+            skipped = self._skipped_blocks(g, total_computed)
+            need += max(required - max(skipped, len(hits[g]) + held), 0)
+            # Hit blocks sitting in the free list leave it when touched.
+            skipped_hits = max(0, skipped - held)
+            need += sum(1 for b in hits[g][skipped_hits:] if b is not None and b.ref_cnt == 0)
+        return need
+
+    def can_fit_full_sequence(self, req, new_computed_blocks=None,
+                              num_new_computed_tokens=0, num_lower_tier_tokens=0):
+        """The full-sequence gate, with vLLM's sliding-window admission cap."""
+        total_computed = req.num_computed_tokens + num_new_computed_tokens
+        full_num_tokens = max(req.num_tokens_reached, total_computed)
+        return self._num_blocks_to_allocate(
+            req, full_num_tokens, new_computed_blocks, total_computed, admission_cap=True
+        ) <= self.npu_pool.get_num_free_blocks()
+
+    def remove_skipped_blocks(self, req, processed_tokens):
+        """Free each sliding group's blocks wholly below its window.
+
+        Tail first from the last skipped block, stopping at the first null:
+        earlier entries were freed by an earlier call. Freed blocks keep their
+        hashes, so they stay findable until evicted.
+        """
+        lists = self.req_to_blocks.get(req.id)
+        if not lists:
+            return
+        for g in self.sliding:
+            blocks = lists[g]
+            end = min(self._skipped_blocks(g, processed_tokens), len(blocks))
+            freed = []
+            for i in range(end - 1, -1, -1):
+                if blocks[i] is None:
+                    break
+                freed.append(blocks[i])
+                blocks[i] = None
+            if freed:
+                self.npu_pool.free_blocks(freed)
+
+    def allocate_slots(self, req, num_new_tokens, new_computed_blocks=None,
+                       num_new_computed_tokens=0, num_lower_tier_tokens=0):
+        """Give ``req`` slots for ``num_new_tokens`` more tokens in every group.
+
+        As in vLLM, blocks below the window are freed first, even when the
+        allocation then fails; that frees nothing still needed. Beyond that
+        nothing is mutated on failure.
+        """
+        if num_lower_tier_tokens:
+            raise RuntimeError("The hybrid KV manager has no lower tier")
+        hits = new_computed_blocks or [[] for _ in self.groups]
+        lists = self._group_lists(req)
+        total_computed = req.num_computed_tokens + num_new_computed_tokens
+        num_tokens_need_slot = total_computed + num_new_tokens
+        if any(lists) and any(hits):
+            raise RuntimeError(
+                f"[HybridKVCacheManager] request {req.id} is running but was "
+                f"given new computed blocks")
+
+        self.remove_skipped_blocks(req, max(0, total_computed - req.num_in_flight_tokens))
+        if self._num_blocks_to_allocate(
+                req, num_tokens_need_slot, hits, total_computed) > self.npu_pool.get_num_free_blocks():
+            return None
+
+        # ---- past this point the allocation is guaranteed to succeed ----
+
+        if any(hits):
+            # add_local_computed_blocks: hits below the window become nulls.
+            for g in range(len(self.groups)):
+                skipped = self._skipped_blocks(g, total_computed)
+                kept = hits[g][skipped:]
+                self.npu_pool.touch([b for b in kept if b is not None])
+                lists[g].extend([None] * skipped + kept)
+            self.num_cached_block[req.id] = [len(blocks) for blocks in lists]
+
+        new_blocks = []
+        for g in range(len(self.groups)):
+            num_new = cdiv(num_tokens_need_slot, self.block_size) - len(lists[g])
+            if num_new > 0:
+                blocks = self.npu_pool.get_new_blocks(num_new)
+                lists[g].extend(blocks)
+                new_blocks.extend(blocks)
+
+        if self.enable_caching:
+            self.cache_blocks(
+                req, min(total_computed + num_new_tokens, req.num_tokens_reached))
+        return new_blocks
+
+    # -------------------- caching --------------------
+
+    def cache_blocks(self, req, num_tokens):
+        """Index each group's newly full blocks under ``(group, hash)``.
+
+        Nulls are skipped, as vLLM never caches its null block. Idempotent
+        through the per-group ``num_cached_block`` counts.
+        """
+        if not self.enable_caching:
+            return
+        hashes = request_block_hashes(req, self.block_size)
+        if not hashes:
+            return
+        lists = self.req_to_blocks[req.id]
+        counts = self.num_cached_block.setdefault(req.id, [0] * len(self.groups))
+        num_full = min(num_tokens // self.block_size, len(hashes))
+        for g, blocks in enumerate(lists):
+            if counts[g] >= num_full:
+                continue
+            if len(blocks) < num_full:
+                raise RuntimeError(
+                    f"[HybridKVCacheManager] request {req.id}: {num_full} full blocks "
+                    f"to cache in group {g} but only {len(blocks)} allocated")
+            self.npu_pool.cache_full_blocks([(g, h) for h in hashes], blocks,
+                                            counts[g], num_full)
+            counts[g] = num_full
+
+    # -------------------- release --------------------
+
+    def free(self, req):
+        """Release every group's blocks, tail first, keeping their hashes."""
+        lists = self.req_to_blocks.pop(req.id, [])
+        self.num_cached_block.pop(req.id, None)
+        for blocks in lists:
+            held = [b for b in reversed(blocks) if b is not None]
+            if held:
+                self.npu_pool.free_blocks(held)
+
+
 def _selftest():
     """Runs with a plain ``python3 -m serving.core.kv_cache_manager``."""
     B, KB = 16, 1024
@@ -455,6 +729,7 @@ def _selftest():
             self.block_hashes = None
             self.storage_hit_pool = None
             self.storage_hit_blocks = 0
+            self.num_in_flight_tokens = 0
 
     def new_mgr(npu_blocks=64, lower=None, caching=True):
         npu = BlockPool(Device.NPU, npu_blocks, B, BYTES, enable_caching=caching)
@@ -592,6 +867,71 @@ def _selftest():
     m.allocate_slots(r, 64)
     m.free(r)
     assert m.is_free(), m.npu_pool
+
+    # ---- hybrid: one sliding-window group (window 64) and one full group ----
+    # Hand-derived from vLLM 0.33's rules (B=16): a hit needs cdiv(63, 16) = 4
+    # contiguous sliding blocks; the admission cap is cdiv(63 + 32, 16) + 1 = 7.
+    def new_hybrid(npu_blocks=64, in_flight=32):
+        npu = BlockPool(Device.NPU, npu_blocks, B, BYTES)
+        groups = (KVCacheGroup(64, (0,)), KVCacheGroup(None, (1,)))
+        return HybridKVCacheManager(B, npu, groups, in_flight, 4096)
+
+    m = new_hybrid()
+    assert (m.window_hit_blocks, m.sliding_admission_blocks) == (4, 7)
+    r = Req(list(range(128)))
+    assert m.allocate_slots(r, 128) is not None
+    assert m.npu_pool.get_num_free_blocks() == 64 - 2 * 8, "8 blocks per group"
+    # The chunk is still in flight: nothing below the window is freed yet.
+    r.num_computed_tokens, r.num_in_flight_tokens = 128, 128
+    m.remove_skipped_blocks(r, r.num_computed_tokens - r.num_in_flight_tokens)
+    assert m.npu_pool.get_num_free_blocks() == 48
+    # Processed: (128 - 64 + 1) // 16 = 4 sliding blocks go, then one new block
+    # per group for token 129.
+    r.num_in_flight_tokens = 0
+    r.num_tokens_reached = 129
+    assert m.allocate_slots(r, 1) is not None
+    assert m.npu_pool.get_num_free_blocks() == 48 + 4 - 2
+    sliding, full = m.req_to_blocks[r.id]
+    assert sliding[:4] == [None] * 4 and None not in sliding[4:] and len(sliding) == 9
+    assert len(full) == 9 and None not in full
+    m.remove_skipped_blocks(r, 128)                 # stops at the first null
+    assert m.npu_pool.get_num_free_blocks() == 50
+    m.free(r)
+    assert m.is_free(), "every group's blocks back, nulls skipped"
+
+    # Admission: the full group needs all 107 blocks of 1700 tokens, the sliding
+    # group only its cap of 7 -- 114 fit in 200, the uncapped 214 would not.
+    m = new_hybrid(npu_blocks=200)
+    assert m.can_fit_full_sequence(Req(list(range(1700))))
+
+    # Prefix hit: 9 full blocks cached, the window's last 4 sliding blocks
+    # contiguous before it, so the hit is 144 tokens and sliding blocks 0-4
+    # resume as nulls: 9 + 4 hit blocks touched, one new block per group.
+    m = new_hybrid()
+    a = Req(list(range(160)))
+    assert m.allocate_slots(a, 160) is not None
+    m.free(a)
+    b = Req(list(range(160)))
+    hits, hit_tokens, low = m.get_computed_blocks(b)
+    assert (hit_tokens, low) == (144, 0), hit_tokens
+    assert hits[0][:5] == [None] * 5 and None not in hits[0][5:] and len(hits[1]) == 9
+    assert m.allocate_slots(b, 160 - hit_tokens, hits, hit_tokens) is not None
+    sliding, full = m.req_to_blocks[b.id]
+    assert sliding[:5] == [None] * 5 and len(sliding) == 10 and len(full) == 10
+    assert m.npu_pool.get_num_free_blocks() == 64 - 10 - 5
+    m.free(b)
+    assert m.is_free()
+
+    # The window decides: evict the sliding group's blocks 8 and 9 (the free
+    # list holds 44 unused blocks, then a's sliding blocks tail first), and the
+    # full group's 9-block hit is cut to the 8 the window still covers.
+    m = new_hybrid()
+    a = Req(list(range(160)))
+    assert m.allocate_slots(a, 160) is not None
+    m.free(a)
+    assert m.allocate_slots(Req(list(range(1000, 1000 + 368))), 368) is not None
+    hits, hit_tokens, _ = m.get_computed_blocks(Req(list(range(160))))
+    assert hit_tokens == 128 and len(hits[1]) == 8, hit_tokens
 
     print("kv_cache_manager self-test: all checks passed")
 

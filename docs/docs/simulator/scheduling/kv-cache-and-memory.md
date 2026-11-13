@@ -228,6 +228,45 @@ DeepSeek-V3.2 with the GQA formula reads 1,748,992 bytes per token where it
 actually caches 78,324, a 22x overstatement of the thing that decides how many
 requests fit.
 
+### Sliding-window layers: KV cache groups
+
+A model whose `layer_types` mix `full_attention` with `sliding_attention`,
+and whose config declares `sliding_window`, runs vLLM 0.33's hybrid KV cache
+manager (`HybridKVCacheManager`). A sliding layer reads only its last
+`sliding_window` keys, so vLLM stops holding blocks below that window, and the
+simulator does the same.
+
+- **Groups.** As vLLM's `_get_kv_cache_groups_uniform_page_size` does, layers
+  of each type form one bucket. The group size is the smallest bucket, or the
+  largest when that is under 1.5x the smallest, and a bucket of `n` groups
+  splits as `layers[i::n]`. Beam-1.0's 9 full and 43 sliding layers become one
+  full group of 9 and five sliding groups of 9, 9, 9, 8 and 8.
+- **One pool.** Every group draws blocks from the same pool. A block holds
+  the largest group's pages: `group size x block_size x` per-layer bytes per
+  token on the rank, so a Beam block at TP8 with an FP8 cache is 9 x 4,096
+  bytes.
+- **Per-group block lists.** Each group keeps a positional block list. A full
+  group holds a block for every `block_size` tokens. A sliding group frees, at
+  each allocation, the blocks wholly below `processed - sliding_window + 1`,
+  where `processed` excludes tokens still in flight (`num_in_flight_tokens`),
+  because an in-flight step still reads them. Freed blocks keep their hashes
+  until evicted.
+- **Admission.** The full-sequence gate (`--reserve-full-isl`) caps each
+  sliding group at vLLM's `max_admission_blocks_per_request`:
+  `cdiv(min(sliding_window - 1 + in-flight tokens, max_model_len), block_size)
+  + 1`. The in-flight tokens are `max_num_batched_tokens` per concurrent
+  batch, two with async scheduling, and `max_model_len` is the config's.
+- **Prefix hits.** A hit must suit every group. The full groups give the
+  longest cached prefix. Within it, the sliding groups need the
+  `cdiv(sliding_window - 1, block_size)` blocks just before the hit point
+  cached in all of them. Blocks below the window resume as nulls. Only full
+  blocks are indexed, so vLLM 0.33's partial-block hits are not modelled.
+
+The manager models one engine's NPU cache. Pipeline parallelism, P/D
+disaggregation, `--prefix-storage`, speculative decoding and attention
+offloading are refused at startup for such a model. Models without sliding
+layers keep the single block table above.
+
 ### 3. Per-sequence layer state
 
 A linear-attention layer caches nothing per token, but it does hold a fixed

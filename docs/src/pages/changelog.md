@@ -383,6 +383,21 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   `symmetric` fields vLLM requires. See
   [FP8 KV cache](https://llmservingsim.ai/docs/examples/memory-tiers/fp8-kv-cache).
 
+- The simulator holds a sliding-window model's KV cache the way vLLM 0.33's hybrid KV
+  cache manager does, rather than charging every layer for every token. Layers form
+  vLLM's KV cache groups, which share one block pool; Beam-1.0's 9 full and 43
+  sliding layers become one full group and five sliding groups. A sliding group frees
+  the blocks below its window before each allocation, counting only processed tokens,
+  since a step still in flight reads them. The full-sequence admission gate caps a
+  sliding group at vLLM's per-request reservation, and a prefix hit has to suit every
+  group: the full layers' cached prefix, cut to where the window's preceding blocks are
+  still cached. Pipeline parallelism, P/D, `--prefix-storage`, speculative decoding and
+  attention offloading are refused at startup for such a model. Models without
+  sliding-window layers keep their single block table, so no recorded result moves.
+  The KV cache manager's self-test checks each rule on hand-derived cases, and Beam at
+  TP8 on an H200 with an FP8 cache gets 2,048,705 blocks of 9 layers' pages. See
+  [KV cache and memory](https://llmservingsim.ai/docs/simulator/scheduling/kv-cache-and-memory#sliding-window-layers-kv-cache-groups).
+
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch
   reserve that grows with the row count must fit, and a point that does not now

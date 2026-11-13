@@ -14,8 +14,10 @@ exist.
 
 Deliberate differences from vLLM, each noted at its site:
 
-* No ``null_block``. Sliding-window and Mamba layouts are out of scope, so
-  block 0 is a normal block and ``usage()`` does not subtract one.
+* No ``null_block``. Block 0 is a normal block and ``usage()`` does not
+  subtract one; a sliding-window group's null entries are ``None`` in its
+  block list (``kv_cache_manager.HybridKVCacheManager``) and never reach the
+  pool.
 * ``block_size`` and ``bytes_per_block`` are pool attributes, so one class
   serves every tier at its own granularity (the NPU uses ``--block-size``,
   a host offload tier uses a multiple of it -- LMCache's chunk is 256) and its
@@ -270,6 +272,9 @@ class BlockPool:
             )
         for i in range(num_cached_blocks, num_full_blocks):
             block = blocks[i]
+            if block is None:
+                # A sliding window's null entry: below the window, never cached.
+                continue
             if block.block_hash is not None:
                 # Already indexed; nothing to do. vLLM asserts here, but a
                 # re-cache after a resume is legitimate in the simulator.

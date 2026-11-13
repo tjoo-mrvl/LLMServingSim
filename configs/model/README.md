@@ -116,8 +116,9 @@ the simulator then reads `compressed-tensors-kvfp8`. The file declares no
 `torch_dtype`, so vLLM resolves BF16 activations; its weights are
 compressed-tensors FP8. vLLM serves Beam from 0.33.0 on
 (`vllm/models/beam/nvidia/`), with `profiler/models/beam.yaml` as its catalog.
-`python -m serving` sizes its weights (501.27B parameters) but cannot run
-Beam yet: its sliding-window cache and per-type attention are not simulated.
+`python -m serving` sizes its weights (501.27B parameters) and its
+sliding-window KV cache, but cannot run Beam yet: its per-type attention
+lookups are not emitted.
 
 `reflection/Beam-1.0-6L16E.json` is a reduced BF16 Beam for rehearsing on a
 single 24 GB GPU: the real config with `quantization_config` removed,

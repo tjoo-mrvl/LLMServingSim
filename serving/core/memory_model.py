@@ -9,7 +9,9 @@ from .utils import (
 from profiler.core.moe_deployment import sequence_parallel_moe
 from profiler.core.stack import LayerSpec
 from .block_pool import Device, BlockPool, PrefixCacheStats
-from .kv_cache_manager import TieredKVCacheManager, request_block_hashes
+from .kv_cache_manager import (
+    HybridKVCacheManager, KVCacheGroup, TieredKVCacheManager, request_block_hashes,
+)
 from .logger import get_logger
 
 GB_TO_BYTE = 1024 * 1024 * 1024
@@ -178,7 +180,7 @@ class MemoryModel():
     an allocation that cannot be satisfied says so in the call that asks.
     """
 
-    def __init__(self, model, instance_id, node_id, num_npus, tp_size, npu_mem, cpu_mem, block_size, fp, enable_prefix_caching, enable_prefix_sharing, prefix_pool, prefix_storage, cxl_mem=0, ep_size=1, pp_size=1, kv_cache_dtype='auto', npu_memory_utilization=1.0, num_speculative_tokens=0):
+    def __init__(self, model, instance_id, node_id, num_npus, tp_size, npu_mem, cpu_mem, block_size, fp, enable_prefix_caching, enable_prefix_sharing, prefix_pool, prefix_storage, cxl_mem=0, ep_size=1, pp_size=1, kv_cache_dtype='auto', npu_memory_utilization=1.0, num_speculative_tokens=0, max_in_flight_tokens=0):
         self.model = model
         self.node_id = node_id
         self.instance_id = instance_id
@@ -226,6 +228,22 @@ class MemoryModel():
 
         self._bytes_per_token = self.get_kv(1)              # per rank
         self._npu_bytes_per_block = self._bytes_per_token * block_size
+        # A model with sliding-window layers keeps vLLM's KV cache groups in one
+        # shared pool, and vLLM's block is the largest group's pages
+        # (``_get_kv_cache_bytes_per_block``): its layers' bytes for
+        # ``block_size`` tokens on this rank, not the whole model's.
+        self.kv_cache_groups = kv_cache_groups(model)
+        if self.kv_cache_groups is not None:
+            require_hybrid_kv_support(model, pp_size=pp_size, prefix_storage=prefix_storage,
+                                      num_speculative_tokens=self.num_speculative_tokens)
+            # Bytes per token per layer on this rank, split as ``get_kv`` does
+            # (PP is refused, so every NPU is a TP rank).
+            per_layer = []
+            for spec in get_layer_stack(model):
+                sharded, replicated = kv_bytes_per_token_per_layer(model, self.kv_fp, spec)
+                per_layer.append(sharded // self.num_npus + replicated)
+            self._npu_bytes_per_block = block_size * max(
+                sum(per_layer[i] for i in group.layers) for group in self.kv_cache_groups)
         # One host (CPU/CXL) copy of the instance's cache, as vLLM's
         # offloading stores it.
         self._cluster_bytes_per_token = host_copy_bytes_per_token(
@@ -273,11 +291,23 @@ class MemoryModel():
             self.storage_pool = self._build_storage_pool(prefix_pool, prefix_storage)
             self.lower_pools.append(self.storage_pool)
 
-        self.kv = TieredKVCacheManager(
-            block_size, self.npu_pool, self.lower_pools,
-            enable_caching=enable_prefix_caching,
-            state_blocks_per_request=self._state_blocks_per_request(),
-        )
+        if self.kv_cache_groups is not None:
+            # vLLM's default max_model_len is the config's, which caps the
+            # sliding-window admission reservation.
+            self.kv = HybridKVCacheManager(
+                block_size, self.npu_pool, self.kv_cache_groups, max_in_flight_tokens,
+                self.config['max_position_embeddings'], enable_caching=enable_prefix_caching,
+            )
+            self.logger.info(
+                "NPU: %d KV cache groups of %s layers share the pool (sliding window %d)",
+                len(self.kv_cache_groups),
+                "/".join(str(len(g.layers)) for g in self.kv_cache_groups), self.kv.window)
+        else:
+            self.kv = TieredKVCacheManager(
+                block_size, self.npu_pool, self.lower_pools,
+                enable_caching=enable_prefix_caching,
+                state_blocks_per_request=self._state_blocks_per_request(),
+            )
 
     def _state_blocks_per_request(self):
         """Pool blocks one request holds for its per-sequence layer state.
@@ -766,6 +796,73 @@ _VLLM_MLA_MODEL_TYPES = frozenset((
     "pangu_ultra_moe", "pangu_ultra_moe_mtp", "bailing_hybrid",
     "bailing_hybrid_mtp", "bailing_hybrid_v3_mtp", "hy_v4", "hy_v4_mtp",
 ))
+
+
+@lru_cache(maxsize=None)
+def kv_cache_groups(model):
+    """vLLM 0.33's KV cache groups for a model with sliding-window layers, or
+    None for a model whose layers share one block table.
+
+    A layer runs sliding-window attention when its ``layer_types`` value is
+    ``sliding_attention`` and the config declares ``sliding_window`` (Beam,
+    and the HF convention it follows). Both types publish one page size, so
+    vLLM groups them with ``_get_kv_cache_groups_uniform_page_size``: one bucket
+    per spec in layer order, a group size of the smallest bucket (the largest
+    when it is under 1.5x the smallest), and ``layers[i::n]`` for each of a
+    bucket's ``n = cdiv(len, size)`` groups. Beam's 9 full and 43 sliding
+    layers give one full group of 9 and five sliding groups of 9, 9, 9, 8, 8.
+    """
+    stack = get_layer_stack(model)
+    if not stack or not any(spec.attn == "sliding_attention" for spec in stack):
+        return None
+    config = get_config(model)
+    window = config.get("sliding_window")
+    if type(window) is not int or window < 1:
+        raise ValueError(f"{model}: sliding_attention layers need a positive integer sliding_window")
+    buckets = {}
+    for index, spec in enumerate(stack):
+        if spec.attn not in ("full_attention", "sliding_attention"):
+            raise NotImplementedError(
+                f"{model}: sliding-window KV groups cover full and sliding attention, "
+                f"not {spec.attn!r}")
+        if kv_cache_layout(model, spec) != "gqa":
+            raise NotImplementedError(f"{model}: sliding-window KV groups need GQA layers")
+        key = window if spec.attn == "sliding_attention" else None
+        buckets.setdefault(key, []).append(index)
+    sizes = [len(layers) for layers in buckets.values()]
+    group_size = min(sizes)
+    if max(sizes) < group_size * 1.5:
+        group_size = max(sizes)
+    groups = []
+    for key, layers in buckets.items():
+        n = -(-len(layers) // group_size)
+        groups.extend(KVCacheGroup(key, tuple(layers[i::n])) for i in range(n))
+    return tuple(groups)
+
+
+def require_hybrid_kv_support(model, *, pp_size=1, pd_type=None, prefix_storage=None,
+                              num_speculative_tokens=0, attention_offloading=False):
+    """Refuse what the sliding-window KV manager does not model, at startup.
+
+    Pipeline stages hold their own subsets of each group, P/D and prefix
+    storage move windowed groups' blocks, speculative decoding retains extra
+    tokens below the window (``extra_retained_tokens``), and attention
+    offloading places the cache elsewhere. None of these is modelled for a
+    model with sliding-window layers, so each is refused rather than
+    approximated.
+    """
+    if kv_cache_groups(model) is None:
+        return
+    refused = [name for name, used in (
+        ("pipeline parallelism", pp_size > 1),
+        ("P/D disaggregation", pd_type is not None),
+        ("--prefix-storage", prefix_storage is not None),
+        ("speculative decoding", num_speculative_tokens > 0),
+        ("attention offloading", attention_offloading)) if used]
+    if refused:
+        raise NotImplementedError(
+            f"{model} has sliding-window layers; the hybrid KV manager does not model "
+            + ", ".join(refused))
 
 
 @lru_cache(maxsize=None)

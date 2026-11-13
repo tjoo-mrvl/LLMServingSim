@@ -148,7 +148,14 @@ class Scheduler:
                                   pp_size=pp_size, kv_cache_dtype=kv_cache_dtype,
                                   npu_memory_utilization=npu_memory_utilization,
                                   num_speculative_tokens=(
-                                      acceptance_model.N if acceptance_model else 0))
+                                      acceptance_model.N if acceptance_model else 0),
+                                  # vLLM's max_in_flight_tokens: one full token
+                                  # budget per concurrent batch, 2 with async
+                                  # scheduling at PP1 (the only layout a
+                                  # sliding-window model runs here), else 1.
+                                  max_in_flight_tokens=(
+                                      (2 if self.async_scheduling else 1)
+                                      * self.max_num_batched_tokens))
         self.kv = self.memory.kv
 
         self.logger = get_logger(self.__class__, node_id=node_id, instance_id=instance_id)
@@ -534,6 +541,7 @@ class Scheduler:
 
         for req, num_new, computed_before in scheduled:
             scheduled_tokens[req.id] = num_new
+            req.num_in_flight_tokens += num_new
             # Snapshot the draft count for the same reason as the token count:
             # ``req.num_spec_scheduled`` is what *this* step scheduled, and at
             # pp_size > 1 the next ``schedule()`` runs while this batch is in
@@ -646,6 +654,9 @@ class Scheduler:
         self.logger.info("Batch #%d is done", batch.batch_id)
 
         for req in batch.requests:
+            # Settled whatever happens to the request next, as vLLM lowers it in
+            # ``update_from_output`` before looking at the request's state.
+            req.num_in_flight_tokens -= batch.scheduled_tokens[req.id]
             if req.status == RequestStatus.FINISHED:
                 # With pp_size > 1 a request is legitimately in more than one
                 # in-flight batch, so it can finish on an earlier batch while a
