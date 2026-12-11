@@ -122,6 +122,22 @@ CONTAINER_ENGINE=podman VLLM_GPU_ARGS='--device nvidia.com/gpu=GPU-<uuid>' \
     ./scripts/docker-vllm.sh
 ```
 
+`VLLM_RUN_ARGS` adds flags to the run command as given, for a container that
+must start the way a vLLM recipe starts its own. Beam's H200 recipe runs with
+`--privileged --ipc=host`. Under podman, also lift its default cap of 2048
+processes and threads per container, which Docker does not set: a TP=8
+engine's workers, their threads and any kernel build all count against it.
+
+```bash
+CONTAINER_ENGINE=podman VLLM_VERSION=0.33.0 VLLM_CONTAINER_NAME=vllm033 \
+    VLLM_RUN_ARGS="--privileged --ipc=host --pids-limit=-1" ./scripts/docker-vllm.sh
+```
+
+Any `--ipc` flag replaces the script's `--shm-size=16g`, since the container
+then uses the host's `/dev/shm` and podman refuses the two together.
+`--privileged` exposes every GPU on the host whatever `VLLM_GPUS` selects, so
+give it only to a container meant to have all of them.
+
 `VLLM_DRY_RUN=1` prints the command a given setting produces, with the token
 redacted, instead of running it. GPU access itself can only be checked on a
 host that has the GPUs and the CDI specification: run `nvidia-smi` inside the

@@ -90,7 +90,8 @@ profiler/                          Python package: python -m profiler
 ├── profile.sh                     editable single-model template
 ├── profile-all.sh                 explicit multi-model campaign template
 ├── profile-moe-ranks.sh           one native MoE deployment, one process per GPU
-└── profile-deepseek-h200.sh       staged DeepSeek-R1 driver (TP1/TP8, EP8 MoE)
+├── profile-deepseek-h200.sh       staged DeepSeek-R1 driver (TP1/TP8, EP8 MoE)
+└── profile-beam-h200.sh           staged Beam driver (vLLM 0.33, TP1/TP8, EP8 and EP-off MoE)
 ```
 
 The simulator also imports the shared stack, catalog, attention, skew and MoE
@@ -705,6 +706,37 @@ MAX_NUM_SEQS=128 ATTENTION_MAX_KV=16384` can be extended by re-running the defau
 stages: the ordinary tables skip what the trial measured, while skew and the
 native MoE tables run once, at the final limits. See
 [Extending a sweep to larger limits](../docs/docs/profiler/running.md#extending-a-sweep-to-larger-limits).
+
+### Beam on H200: `profiler/profile-beam-h200.sh`
+
+The same staged driver for `reflection/Beam-1.0-501B-A23B-FP8`, run inside the
+vLLM 0.33 container (`VLLM_VERSION=0.33.0`), with the same limits and stages:
+
+```bash
+STAGE=coverage ./profiler/profile-beam-h200.sh   # catalog check, no CSVs
+SMOKE=1 ./profiler/profile-beam-h200.sh          # tiny grid at TP1 and TP8 plus EP8 rank 0's MoE, scratch root, verbose
+STAGE=fast ./profiler/profile-beam-h200.sh       # every category at TP1 and TP8, MoE with expert parallelism off
+STAGE=moe ./profiler/profile-beam-h200.sh        # TP8/EP8 MoE components, one process per GPU
+STAGE=skew ./profiler/profile-beam-h200.sh       # the skew sweep, at TP8 only
+```
+
+Every command carries the two engine flags of vLLM's Beam recipe for the H200,
+`--kv-cache-dtype fp8 --moe-backend triton`. The KV dtype names the variant
+folder the simulator reads, `compressed-tensors-kvfp8`; without the flag the
+profiler writes `compressed-tensors`, which nothing reads.
+
+The recipe has two single-node layouts, and both are measured. `STAGE=moe`
+measures TP8 with expert parallelism (EP8), as for R1. `STAGE=fast` passes
+`--ep 1`, which measures TP8 with expert parallelism off (all 256 experts at 1/8
+width on every rank), and also a TP1 table that no deployment reads. The TP1
+target runs first. If it fails, `STAGE=moe-ep-off` measures the TP8 target alone
+with the same flags.
+
+TP1 is in every `--tp` list that measures ordinary categories, as upstream
+requires, and supplies the TP-stable layers copied into `tp8/`. Skew runs with
+`--only-skew --tp 8`, the one degree a Beam deployment runs.
+`MOE_LOG_DIR` defaults to `outputs/profile-beam-h200/`, and `SMOKE=1` writes
+`outputs/profile-beam-h200/smoke/`.
 
 ## Measurement behavior
 

@@ -163,7 +163,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   replaces the GPU flags for hosts that expose GPUs another way, and
   `VLLM_DRY_RUN=1` prints the command, with the token redacted, instead of running
   it. The Docker command line is unchanged. GPU access under podman depends on the
-  host's CDI specification and needs a GPU host to check. See
+  host's CDI specification and needs a GPU host to check. `VLLM_RUN_ARGS` adds run
+  flags as given, for a container that must start the way a vLLM recipe starts its
+  own: Beam's H200 recipe runs with `--privileged --ipc=host`, plus
+  `--pids-limit=-1` under podman, whose default cap is 2048 processes and threads.
+  Any `--ipc` flag replaces `--shm-size=16g`, which podman refuses beside it. See
   [Installation → vLLM](https://llmservingsim.ai/docs/getting-started/installation/vllm#using-podman-instead-of-docker).
 
 - vLLM 0.33.0 is available as a second GPU environment, for models that only
@@ -423,6 +427,20 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   since the host has one GPU. Profiler-side changes, the per-request
   sliding-window read size and FP8 sizing stay unguarded; see
   [Validating changes](https://llmservingsim.ai/docs/contributor/validating-changes#when-the-existing-scenarios-dont-cover-what-you-changed).
+
+- `profiler/profile-beam-h200.sh` profiles Beam-1.0-501B-A23B-FP8 on 8×H200
+  under vLLM 0.33. It is staged like the DeepSeek-R1 driver and uses the same
+  limits: 16384 tokens, 513 sequences, and the whole context window as the
+  attention reach. Every command carries the `--kv-cache-dtype fp8 --moe-backend
+  triton` of Beam's vLLM recipe, so the output is the `compressed-tensors-kvfp8`
+  folder the simulator reads. Both of the recipe's single-node layouts get MoE
+  tables: `STAGE=moe` measures TP8 with EP8 and `STAGE=fast` TP8 with expert
+  parallelism off. Skew is measured at TP8 only, the one degree Beam runs at.
+  `configs/cluster/beam_single_instance.json` (TP8, EP8) and
+  `beam_tp8_ep1_single_instance.json` (TP8, expert parallelism off) carry the R1
+  configs' H200 settings; each layout's `mem_util` is to be calibrated to its
+  bench run. Nothing has run on an H200 yet, and no regression scenario uses
+  these configs.
 
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch

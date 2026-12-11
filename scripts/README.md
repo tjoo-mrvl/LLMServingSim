@@ -91,6 +91,13 @@ exclusive GPU availability, and run the acquisition under explicit memory limits
   `VLLM_VENV` (default `.venv`) keep the two versions apart. Four profiler paths
   still need 0.31.0; see
   [Choosing the vLLM version](https://llmservingsim.ai/docs/getting-started/installation/vllm#choosing-the-vllm-version).
+- `VLLM_RUN_ARGS` adds flags to the run command as given, for a container that
+  must start the way a vLLM recipe starts its own. Beam's H200 recipe runs with
+  `--privileged --ipc=host`; under podman add `--pids-limit=-1`. Any `--ipc` flag
+  replaces `--shm-size=16g`, since the container then uses the host's `/dev/shm`
+  and podman refuses the two together. `--privileged` exposes every GPU whatever
+  `VLLM_GPUS` selects. `--pids-limit=-1` lifts podman's default cap of 2048
+  processes and threads per container; docker sets no cap.
 - `bench validate` is CPU-only and works in the simulator environment.
   Only recording new vLLM runs requires the GPU environment.
 - `docker-sim.sh` includes SciPy for new three-axis native MoE interpolation.

@@ -357,6 +357,8 @@ TP because only `tp1` is profiled for those three — see
 | `deepseek_r1_tp1_pp8_single_instance.json` | DeepSeek-R1 at TP=1 × PP=8 |
 | `deepseek_r1_dp_ep.json` | DeepSeek-R1 on two 8×H200 nodes, two TP=8 instances in one DP group over EP=16. **Refused until attention-wide sequence parallelism is implemented**: at TP>1 × DP>1, vLLM keeps R1's tokens sharded across TP through attention as well as the MoE (`attention_sequence_parallel`), and the simulator stops before its first trace rather than model only the MoE half. Kept as the layout to run once it is |
 | `deepseek_r1_pd_p5en_2node.json` | DeepSeek-R1 P/D disaggregation across two 8×H200 nodes, TP=8 with EP=8 on each side |
+| `beam_single_instance.json` | Beam-1.0-501B-A23B-FP8 on 8×H200 at TP=8 with EP=8, the recipe's single-node TEP layout: each rank holds 32 of the 256 experts whole |
+| `beam_tp8_ep1_single_instance.json` | Beam at TP=8 with expert parallelism off, the recipe's other single-node layout: every rank holds every expert at 1/8 width, and the MoE block closes with a TP all-reduce |
 
 The DeepSeek-R1 configs read `hardware: H200`, so they run once an H200 profile
 of the checkpoint exists (`profiler/profile-deepseek-h200.sh`, vLLM 0.31). The
@@ -374,3 +376,13 @@ CUDA's own total, which is what vLLM applies its utilization to. `mem_util` is
 it is not fitted to a benchmark. Each instance also declares
 `cudagraph.runner: "v2"`: vLLM 0.31 serves these deployments on Model Runner V2,
 which sets graph padding and the pipeline's async admission rule.
+
+The two Beam configs also read `hardware: H200`. They run once
+`profiler/profile-beam-h200.sh` (vLLM 0.33) has written that bundle: its
+`STAGE=fast` covers the layout with expert parallelism off, and the TP8/EP8 one
+also needs `STAGE=moe`. Their links, `mem_size`, `mem_util` and
+`cudagraph.runner` are the R1 instances' values. vLLM 0.33's default
+`gpu_memory_utilization` is still 0.92, the recipe sets none, and vLLM 0.33
+serves Beam on Model Runner V2. Each layout's `mem_util` is to be calibrated to
+its bench run's block count, as described under *Calibrate `mem_util` when the
+KV cache saturates* above.

@@ -69,7 +69,8 @@ LLMServingSim/
 │   ├── profile.sh              # Editable user template (MODEL / HARDWARE / TP_DEGREES / …)
 │   ├── profile-all.sh          # Helper: sweeps several MODELs × TP degrees
 │   ├── profile-moe-ranks.sh    # One native MoE deployment, one slice process per GPU
-│   └── profile-deepseek-h200.sh # Staged DeepSeek-R1 driver; STAGE=moe calls profile-moe-ranks.sh
+│   ├── profile-deepseek-h200.sh # Staged DeepSeek-R1 driver; STAGE=moe calls profile-moe-ranks.sh
+│   └── profile-beam-h200.sh    # Staged Beam driver (vLLM 0.33), recipe flags on every command
 ├── bench/                      # vLLM end-to-end benchmark + sim validation (`python -m bench`)
 │   ├── __main__.py             # CLI dispatch (run / serve / validate)
 │   ├── core/                   # internals
@@ -2738,11 +2739,12 @@ measures only those EP ranks of the selected targets; reject a rank outside ever
 target before any engine starts. `profiler/profile-moe-ranks.sh` takes MODEL,
 HARDWARE, TP, DP and EP (TP*DP, or 1 at DP 1) and runs one slice process per
 visible GPU, GPU i measuring ranks i, i+G, ... in turn, so one GPU measures them
-all; it holds no model-specific setting, and `profile-deepseek-h200.sh` STAGE=moe
-calls it with TP=EP=8. Disjoint ranks may run as concurrent processes on one
-variant root: each rank has its own folder lock and replaces only its own locked
-`meta.yaml` entry. `profile` refuses the option, because ordinary categories need
-one writer. Once every rank of a deployment is published, `rank_cross_check` logs
+all; it holds no model-specific setting, and `profile-deepseek-h200.sh` and
+`profile-beam-h200.sh` STAGE=moe call it with TP=EP=8. Disjoint ranks may run
+as concurrent processes on one variant root: each rank has its own folder lock
+and replaces only its own locked `meta.yaml` entry. `profile` refuses the
+option, because ordinary categories need one writer. Once every rank of a
+deployment is published, `rank_cross_check` logs
 each rank's time ratio to the other ranks' median per point. It only reports;
 never adjust or drop data from it.
 The removed whole-block path no longer shrinks global expert count/top-k.
@@ -3267,7 +3269,10 @@ reserves it nor establishes permission or exclusive access.
     then does the script pass a CDI device (`--device nvidia.com/gpu=...`;
     `VLLM_GPUS` is `all` or indices), create the two cache directories (podman
     refuses a missing mount source), relax the SELinux label and qualify the
-    image name. `VLLM_GPU_ARGS` replaces the GPU flags for either engine, and
+    image name. `VLLM_GPU_ARGS` replaces the GPU flags for either engine,
+    `VLLM_RUN_ARGS` adds run flags as given (Beam's H200 recipe runs
+    `--privileged --ipc=host`, plus `--pids-limit=-1` under podman; any `--ipc`
+    flag drops `--shm-size=16g`, which podman refuses beside it), and
     `VLLM_DRY_RUN=1` prints the command with the token redacted. The docker
     command line is byte-identical to before. GPU access under podman needs the
     host's CDI specification and is not testable without GPUs
