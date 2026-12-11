@@ -1,0 +1,39 @@
+hardware: A10G
+written_by: python -m profiler hardware
+written_at: '2026-12-11T16:45:54+00:00'
+spec:
+  gpu_name: NVIDIA A10G
+  compute_capability: '8.6'
+  sm_count: 80
+  memory_total_gib: 22.11
+  memory_bus_width_bit: 384
+  memory_clock_mhz: 6251
+  memory_bw_gbps: 600.1
+  l2_cache_mib: 6.0
+  sm_clock_mhz: 1710
+  torch: 2.14.0+cu130
+  cuda: '13.0'
+  driver_version: 615.71.10
+  pcie_gen_max: 4
+  pcie_width_max: 16
+  power_limit_w: 300.0
+measured:
+  at: '2026-12-11T16:45:54+00:00'
+  interconnect: null
+  interconnect_unavailable: fewer than two GPUs visible on this machine; a link has two ends.
+    A cluster config on this hardware must carry link_bw and link_latency itself -- the simulator
+    raises rather than inheriting a value nobody measured.
+defaults:
+  npu_mem:
+    mem_size:
+      value: 22
+      source: spec
+      unit: GiB
+    mem_bw:
+      value: 600.1
+      source: spec
+      unit: GB/s
+      from: memory_clock x bus_width, checked against the vendor figure
+    mem_latency:
+      value: 0
+      source: assumed

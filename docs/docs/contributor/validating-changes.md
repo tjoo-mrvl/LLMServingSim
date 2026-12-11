@@ -269,7 +269,20 @@ clock has to move. A fix that moves no scenario has no regression check, and a
 later change can undo it unnoticed. The `saturated_mla`, `saturated_mla_pp`,
 `mla_pp_cpu_pool`, `pd_mla` and `moe_pp_v2_runner` scenarios were added this
 way for MLA weight and KV sizing, host prefix copies, P/D KV sends and the
-declared model runner.
+declared model runner, and the `sliding`, `saturated_sliding`, `sliding_tp_ep`
+and `sliding_tp_ep_off` scenarios for Beam's per-layer MLPs, its sliding-window
+KV cache, its fp32 router weight and experts sharded over TP.
+
+Some changes no scenario can guard; say so in the PR rather than leave them
+looking covered. `serving/validate.sh` runs only the simulator, and the
+committed profile tables do not change when profiler code does, so profiler
+changes (for Beam: per-layer-type catalog entries, sliding-window KV pages, the
+one-layer-per-type attention engine) are checked by acquisition and
+`profiler coverage`, not here. A simulator value that no clock reads is
+unguarded too: Beam's per-request sliding-window read sizes enter no timing,
+since sliding-window models refuse the pipeline, P/D, prefix-storage and PIM
+paths where tensor sizes do. So are rules no bundled checkpoint exercises, such
+as compressed-tensors FP8 weight sizing until an FP8 Beam bundle is committed.
 
 `serving/run.sh` is a menu of one example per feature, not a test suite —
 adding to it does not get your case validated.

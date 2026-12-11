@@ -106,9 +106,11 @@ The following bundles drive the headline Llama and Qwen validation examples:
 | `RTXPRO6000` | `Qwen/Qwen3-30B-A3B-Instruct-2507` | `bf16` | 1, 2 |
 | `RTX4090` | `meta-llama/Llama-3.1-8B` | `bf16` | 1 |
 
-Additional sparse-attention and hybrid-model bundles live under `profiler/perf/`.
-The tracked folders and metadata are the authoritative model/variant/TP inventory;
-the table above is not exhaustive. Existing data avoids a new acquisition only
+Additional sparse-attention and hybrid-model bundles live under `profiler/perf/`,
+as does `A10G/reflection/Beam-1.0-6L16E` (TP 1 and 2), the reduced Beam that the
+`sliding*` regression scenarios run. The tracked folders and metadata are the
+authoritative model/variant/TP inventory; the table above is not exhaustive.
+Existing data avoids a new acquisition only
 when its shapes, backend and coverage match the target. Native MoE also requires
 a matching deployment contract, not merely an existing TP folder.
 

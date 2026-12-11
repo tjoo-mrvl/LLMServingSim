@@ -153,6 +153,12 @@ with `measured: null` and carries no link defaults. Its bench example keeps
 author's choice rather than a measurement. Simulating RTX4090 works exactly as
 before; what changed is that the guess is now visible as one.
 
+A10G is the one-GPU case. `python -m profiler hardware` read its spec on a
+host with a single card, so its `hardware.yaml` records `interconnect: null`
+with the reason and offers only memory defaults. The Beam test configs on it
+(`single_node_sliding*_instance.json`) state `link_bw` and `link_latency`
+themselves.
+
 ## `cxl_mem` (top-level, optional)
 
 ```json

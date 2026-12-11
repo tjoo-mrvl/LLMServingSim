@@ -412,6 +412,21 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   a copy of `sharegpt-qwen3-30b-a3b-300-sps10.jsonl`, as the Qwen3-32B file is. See
   [Workloads](https://llmservingsim.ai/docs/workloads/overview#bundled-workload-files).
 
+- An A10G test bundle for Beam-1.0-6L16E, the reduced BF16 Beam, and four
+  `serving/validate.sh` scenarios that run it: `sliding` (TP1),
+  `saturated_sliding` (TP1 with the 16,384-block pool vLLM held under a 1 GiB KV
+  budget), `sliding_tp_ep` (TP2 with EP2, Beam's recipe layout) and
+  `sliding_tp_ep_off` (TP2 with expert parallelism off). Each moves, or stops,
+  when a Beam fix is reverted: per-layer MLPs from `mlp_layer_types`, Beam's layer
+  sizes and fp32 router weight, the hybrid KV manager's window freeing and its
+  startup check, and experts sharded over TP. The bundle,
+  `profiler/perf/A10G/reflection/Beam-1.0-6L16E/bf16`, holds TP1 and TP2 tables
+  measured under vLLM 0.33, with a skew fit at TP1 only, and
+  `profiler/perf/A10G/hardware.yaml` records the card's spec with no interconnect,
+  since the host has one GPU. Profiler-side changes, the per-request
+  sliding-window read size and FP8 sizing stay unguarded; see
+  [Validating changes](https://llmservingsim.ai/docs/contributor/validating-changes#when-the-existing-scenarios-dont-cover-what-you-changed).
+
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch
   reserve that grows with the row count must fit, and a point that does not now

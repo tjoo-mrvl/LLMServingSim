@@ -69,6 +69,7 @@ MIXED=workloads/workload_me2_01_mixed.jsonl
 SG_L=workloads/sharegpt-llama-3.1-8b-300-sps10.jsonl
 SG_Q=workloads/sharegpt-qwen3-30b-a3b-300-sps10.jsonl
 SG_Q32=workloads/sharegpt-qwen3-32b-300-sps10.jsonl
+SG_B=workloads/sharegpt-beam-1.0-501b-a23b-300-sps10.jsonl
 SWEBENCH=workloads/swe-bench-qwen3-30b-a3b-50-sps0.2.jsonl
 MINI=workloads/agentic-mini.jsonl
 LONGWAIT=workloads/agentic-long-wait.jsonl
@@ -267,6 +268,30 @@ SCENARIOS=(
     # A declared Model Runner V2 decides the async rule for a MoE pipeline,
     # which vLLM 0.28's default would have put on V1.
     "moe_pp_v2_runner|--cluster-config $C/single_node_moe_pp_v2_runner_instance.json --dataset $TRACE --num-reqs 10"
+
+    # --- sliding-window attention. Beam-1.0-6L16E is the reduced BF16 Beam:
+    # --- five 512-token sliding-window layers and one full-attention layer,
+    # --- three dense MLPs then three MoE blocks of 16 experts, profiled on one
+    # --- A10G (TP2 emulated on that card). vLLM 0.33's hybrid KV manager holds
+    # --- its cache: one pool of equal pages shared by six one-layer groups,
+    # --- the five sliding ones freeing the blocks wholly below the window.
+    # mlp_layer_types gives each layer its MLP; without it all six run MoE.
+    # The hybrid manager's startup check also once refused every run here.
+    "sliding|--cluster-config $C/single_node_sliding_instance.json --dataset $SG_B --num-reqs 20"
+    # The 16,384-block pool vLLM held on that card with a 1 GiB KV budget,
+    # mem_util matched to its block count as configs/cluster/README.md
+    # describes. The blocks the window frees decide how often it preempts:
+    # 75 times here, 210 if whole histories stay held. Beam's fp32 router
+    # weight moves it too.
+    "saturated_sliding|--cluster-config $C/single_node_sliding_instance.json --npu-memory-utilization 0.467870044 --dataset $SG_B --num-reqs 300"
+    # Beam's recipe layout at TP2: each rank holds 8 of the 16 experts whole.
+    # At DP1 the input is replicated, so the block ends in a TP all-reduce
+    # rather than a dispatch and combine.
+    "sliding_tp_ep|--cluster-config $C/single_node_sliding_tp_ep_instance.json --dataset $SG_B --num-reqs 20"
+    # EP off: each rank holds all 16 experts at half width, and the block also
+    # ends in a TP all-reduce. The TP2 component index lists this table beside
+    # EP2's, so without experts sharded over TP both TP2 scenarios stop.
+    "sliding_tp_ep_off|--cluster-config $C/single_node_sliding_tp_ep_off_instance.json --dataset $SG_B --num-reqs 20"
 
     # --- a second hardware profile ---
     "rtx4090_single|--cluster-config $C/rtx4090_single_instance.json --dataset $SG_L --num-reqs 20"

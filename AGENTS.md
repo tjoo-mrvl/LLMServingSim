@@ -1352,7 +1352,10 @@ more is extrapolating.
 **RTX4090 is the worked example of the empty case.** The card is gone, so its
 `hardware.yaml` is hand-written with `measured: null`, carries no link defaults,
 and its bench example keeps `link_bw` / `link_latency` in the config — where a
-reader can see they are the author's choice rather than a measurement.
+reader can see they are the author's choice rather than a measurement. **A10G
+is the one-GPU case**: `profiler hardware` read its spec on a host with one
+card and wrote `interconnect: null`, so the Beam test configs on it state their
+link values the same way.
 
 **`mem_bw` is deliberately not measured.** A profiled kernel latency already
 contains the card's real memory behaviour; `mem_bw` applies to the
@@ -3632,16 +3635,19 @@ what the `saturated_*` scenarios are for; `example_trace.jsonl` never gets
 there, and its DP members always drain together, which is what the `*_uneven`
 scenarios are for.
 
-**A model family is an axis too.** Everything but the `hybrid_*`, `sparse_*`
-and `spec_*` scenarios runs Llama-3.1-8B/70B, Qwen3-30B-A3B or Qwen3-32B, so
-none of it reaches linear attention, sparse attention, MLA, a heterogeneous
-stack or the drafter — a speculative `pp_size > 1` deadlock lived through a
-green 58/58 for exactly that reason. Their cluster configs use the **smallest
-parallelism in which each model fits** on the profiled hardware (DeepSeek-V3.2
-is 625 GB at fp8, so PP=16 is a floor `MemoryModel` enforces, not a choice),
-and PP rather than TP because only `tp1` is profiled for three of the four.
-`--num-reqs` is deliberately small: what these check is which layers get
-emitted, and the stacks are 60-78 deep.
+**A model family is an axis too.** Everything but the `hybrid_*`, `sparse_*`,
+`sliding*` and `spec_*` scenarios runs Llama-3.1-8B/70B, Qwen3-30B-A3B or
+Qwen3-32B, so none of it reaches linear attention, sparse attention, MLA,
+sliding-window attention, a heterogeneous stack or the drafter — a speculative
+`pp_size > 1` deadlock lived through a green 58/58 for exactly that reason.
+Their cluster configs use the **smallest parallelism in which each model fits**
+on the profiled hardware (DeepSeek-V3.2 is 625 GB at fp8, so PP=16 is a floor
+`MemoryModel` enforces, not a choice), and PP rather than TP because only `tp1`
+is profiled for three of the four. `--num-reqs` is deliberately small: what
+these check is which layers get emitted, and the stacks are 60-78 deep. The
+`sliding*` scenarios are the exception: Beam-1.0-6L16E, the reduced BF16 Beam,
+fits one A10G, and its bundle (`profiler/perf/A10G/`) also carries TP2, so
+that both of Beam's expert layouts run, EP=2 and expert parallelism off.
 
 **A sizing rule needs a scenario that moves when it is wrong.** The family
 scenarios run four requests and never fill an MLA cache, so per-GPU weight and
@@ -3660,6 +3666,26 @@ the DeepSeek-V3/R1 catalog's rows (`mla_q_b_proj`, `mla_glue`, and `kv_b_proj`'s
 weight on `attention`), because no scenario runs R1, and CAPTURED routing,
 because no scenario carries a capture. Add scenarios that move when any of
 these is reverted with the first DeepSeek-R1 bundle and its bench capture.
+
+**Beam's scenarios were checked the same way**, on the reduced Beam-1.0-6L16E
+A10G bundle. `sliding` moves without `mlp_layer_types` (all six layers would
+run MoE, +12.3%) and stops without Beam's layer-size formulas or the hybrid KV
+manager's storage default. `saturated_sliding` fills the 16,384-block pool vLLM
+held on that card with a 1 GiB KV budget, its `mem_util` matched to that block
+count; it moves without the hybrid manager's window freeing (75 preemptions
+become 210) and, slightly, without the fp32 router weight (75 become 72). Both
+TP2 scenarios stop without experts sharded over TP, because their component
+index lists the EP-off table beside EP2's. Still unguarded for Beam: its
+profiler changes (per-layer-type catalog entries, sliding-window KV pages, the
+one-layer-per-type attention engine, the modular MoE contract's
+`gate_weight_dtype`), because `validate.sh` runs only the simulator and the
+committed tables do not change when profiler code does; the per-request
+sliding-window read size, because a sliding-window model refuses the PP, P/D,
+prefix-storage and PIM paths where tensor sizes reach timing (reverting it
+leaves all four clocks unchanged); and compressed-tensors FP8 weight sizing,
+its `ignore` check and the bf16 activation default for a config without a dtype,
+because the fixture is BF16 and declares `torch_dtype`. Add scenarios for those
+with the first H200 Beam bundle.
 
 ## Common Pitfalls
 

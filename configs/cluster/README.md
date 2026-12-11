@@ -153,7 +153,10 @@ model*. Serving two precisions of one model is two **model configs**.
 > as `unknown`; its raw `kv_cache.num_gpu_blocks` sums that one engine, so match
 > it the same way. The run's `memory` record (vLLM's own terms for each GPU)
 > shows what the matched value absorbs besides the weights: memory outside
-> PyTorch, the activation peak and the CUDA graph estimate.
+> PyTorch, the activation peak and the CUDA graph estimate. The
+> `saturated_sliding` scenario is matched the same way: `0.467870044` gives the
+> 16,384 blocks vLLM 0.33 held for Beam-1.0-6L16E on an A10G with
+> `--kv-cache-memory-bytes` of 1 GiB.
 
 **`npu_mem.mem_util` is the nested CLI override.** The other runtime overrides are plain instance keys;
 `mem_util` lives inside `npu_mem` because its only job is to scale `mem_size`. It must be a
@@ -346,6 +349,9 @@ TP because only `tp1` is profiled for those three — see
 | `single_node_mla_pp_instance.json` | The same checkpoint at PP=4, four of its 16 layers per stage. Used saturated (`saturated_mla_pp`) and with a shared CPU prefix pool (`mla_pp_cpu_pool`) |
 | `single_node_pd_mla_instance.json` | The same checkpoint as a prefill/decode pair over a deliberately slow link (0.001 GiB/s), so each layer's MLA KV send sits on the critical path (`pd_mla`) |
 | `single_node_moe_pp_v2_runner_instance.json` | `single_node_moe_pp_instance.json` with `cudagraph.runner: "v2"` declared, which sets the scheduler's async rule for the pipeline (`moe_pp_v2_runner`) |
+| `single_node_sliding_instance.json` | Beam-1.0-6L16E, the reduced BF16 Beam (five sliding-window layers and one full-attention layer, 16 experts), on one A10G. Used as is (`sliding`) and with the pool vLLM held under a 1 GiB KV budget (`saturated_sliding`). The link values are stated, not measured: the profiled host has one GPU |
+| `single_node_sliding_tp_ep_instance.json` | The same checkpoint at TP=2 with EP=2, Beam's recipe layout: each rank holds half the experts whole (`sliding_tp_ep`) |
+| `single_node_sliding_tp_ep_off_instance.json` | The same checkpoint at TP=2 with expert parallelism off: each rank holds every expert at half width (`sliding_tp_ep_off`) |
 | `deepseek_r1_single_instance.json` | DeepSeek-R1 on 8×H200 at TP=8 with EP=8 |
 | `deepseek_r1_tp8_ep1_single_instance.json` | DeepSeek-R1 at TP=8 with expert parallelism off: every rank holds every expert at 1/8 width, and the MoE block closes with a TP all-reduce. Needs the bundle's TP8 native table with experts sharded over TP (`--tp-refresh 8 --dp 1 --ep 1`) |
 | `deepseek_r1_tp1_pp8_single_instance.json` | DeepSeek-R1 at TP=1 × PP=8 |

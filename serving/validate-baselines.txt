@@ -82,6 +82,10 @@ saturated_mla_pp 27255378283
 mla_pp_cpu_pool 1819277112
 pd_mla 2708393541
 moe_pp_v2_runner 1688095541
+sliding 23400673164
+saturated_sliding 134743498930
+sliding_tp_ep 13153450633
+sliding_tp_ep_off 13156286573
 rtx4090_single 20106941997
 rtx4090_multi 17256331060
 accuracy:RTX4090/Llama-3.1-8B 6f1c7914fc31f2a6d4faa1d472c63005
