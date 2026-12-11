@@ -404,6 +404,14 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   TP8 on an H200 with an FP8 cache gets 2,048,705 blocks of 9 layers' pages. See
   [KV cache and memory](https://llmservingsim.ai/docs/simulator/scheduling/kv-cache-and-memory#sliding-window-layers-kv-cache-groups).
 
+- A ShareGPT workload for Beam-1.0-501B-A23B-FP8,
+  `workloads/sharegpt-beam-1.0-501b-a23b-300-sps10.jsonl`, with its generator
+  template `workloads/examples/gen-beam-1.0-501b-a23b.sh`. Beam's tokenizer is
+  Qwen3's with 12 special tokens added after Qwen3's last ID, and each request of
+  the Qwen3 ShareGPT workload encodes to the same token IDs with it, so the file is
+  a copy of `sharegpt-qwen3-30b-a3b-300-sps10.jsonl`, as the Qwen3-32B file is. See
+  [Workloads](https://llmservingsim.ai/docs/workloads/overview#bundled-workload-files).
+
 - Native MoE sweeps check their largest expert point against free memory before
   timing any point. The weight banks that keep the weights cold and a scratch
   reserve that grows with the row count must fit, and a point that does not now

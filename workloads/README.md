@@ -15,6 +15,7 @@ workloads/
 │   ├── sharegpt.py            multi-turn ShareGPT parser (tokenizer + optional vLLM)
 │   └── capture.py             bench serve capture -> agentic sessions (no tokenizer, no vLLM)
 └── examples/                  ready-to-edit per-model invocation templates
+    ├── gen-beam-1.0-501b-a23b.sh
     ├── gen-llama-3.1-8b.sh
     ├── gen-qwen3-30b-a3b.sh
     └── gen-qwen3-32b.sh
@@ -86,6 +87,12 @@ Generated on demand by `python -m workloads.generators sharegpt --model <hf-id>
 The required `--output` selects the destination. Files follow the flat-request format with `input_tok_ids`
 populated for prefix-cache hashing.
 
+`sharegpt-beam-1.0-501b-a23b-300-sps10.jsonl` is for `reflection/Beam-1.0-501B-A23B-FP8`.
+Beam's tokenizer is Qwen3's with 12 special tokens for its chat and tool-call format,
+numbered after Qwen3's last ID, and each request of `sharegpt-qwen3-30b-a3b-300-sps10.jsonl`
+encodes to the same token IDs with it. The Beam file is therefore a copy of that file, as
+`sharegpt-qwen3-32b-300-sps10.jsonl` is. `examples/gen-beam-1.0-501b-a23b.sh` holds its
+generator command.
 
 ### SWE-bench agentic traces
 

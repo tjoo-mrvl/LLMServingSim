@@ -32,6 +32,7 @@ bundled models, copy and tweak:
 
 ```bash
 ls workloads/examples/
+# gen-beam-1.0-501b-a23b.sh
 # gen-llama-3.1-8b.sh
 # gen-qwen3-30b-a3b.sh
 # gen-qwen3-32b.sh

@@ -3334,6 +3334,14 @@ the generation call and check both defaults and explicit overrides. This path
 requires `--use-vllm` without `--fix-len`; existing workload files are unchanged.
 Do not promise an output length or EOS behavior from the penalty alone.
 
+Beam-1.0's tokenizer is Qwen3's with 12 special tokens (its chat and tool-call
+format) numbered after Qwen3's last ID. Every request of the Qwen3 ShareGPT
+workload encodes to the same IDs with it, so
+`sharegpt-beam-1.0-501b-a23b-300-sps10.jsonl` is a byte copy of
+`sharegpt-qwen3-30b-a3b-300-sps10.jsonl`, as the Qwen3-32B file is. Check a new
+model's tokenizer against an existing workload this way before generating a
+separate file; a different tokenizer needs its own.
+
 ## Commit & Pull Request Guidelines
 
 - Short imperative commit messages: `Fix incorrect evict_size accumulation`,
