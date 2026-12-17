@@ -91,6 +91,12 @@ These are properties of this simulator and profile, recorded here, not fixed her
 - `kv_b_proj` was measured only at 528 tokens and above, and its extrapolation is
   charged on decode steps, where vLLM runs the weight-absorbed path without it:
   0.62 ms per decode step at TP8.
+- On a step with a prefill chunk over 512 tokens, `kv_b_proj` is charged twice.
+  vLLM 0.20.2's FlashAttention-MLA backend runs such a chunk on its prefill path,
+  which calls `kv_b_proj` inside `MLAAttention`, so the measured `attention` rows
+  already include it; the catalog charges its own `kv_b_proj` row as well. With
+  this profile that is 1.50 ms extra per 4,096-token prefill step at TP8 (24.5 us
+  in each of the 61 layers).
 - A step that holds two prefill requests prices attention as one chunk over their
   summed context. At TP8 a request's last 2 tokens (8,190 tokens of context) plus
   the next request's first 4,093 are charged 47.7 ms of attention, against 12.3 ms
