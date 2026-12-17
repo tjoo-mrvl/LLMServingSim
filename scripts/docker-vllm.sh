@@ -7,8 +7,7 @@
 # for a model only vLLM 0.33 implements (Beam, model_type beam); everything
 # else keeps 0.31.
 # Give a second container its own name to keep both, e.g. on the H200 box:
-#     CONTAINER_ENGINE=podman VLLM_VERSION=0.33.0 VLLM_CONTAINER_NAME=vllm033 \
-#         ./scripts/docker-vllm.sh
+#     VLLM_VERSION=0.33.0 VLLM_CONTAINER_NAME=vllm033 ./scripts/docker-vllm.sh
 # VLLM_CONTAINER_NAME defaults to vllm_docker.
 #
 # Mounts the LLMServingSim repo root as /workspace so the profiler,
@@ -150,17 +149,16 @@ fi
 
 # Extra flags for the run command, space-separated and passed through as they
 # are, for a container that must start the way a vLLM recipe starts its own.
-# Beam's recipe (recipes.vllm.ai) runs with --privileged --ipc=host; under
-# podman add --pids-limit=-1:
-#     CONTAINER_ENGINE=podman VLLM_VERSION=0.33.0 VLLM_CONTAINER_NAME=vllm033 \
-#         VLLM_RUN_ARGS="--privileged --ipc=host --pids-limit=-1" ./scripts/docker-vllm.sh
+# Beam's recipe (recipes.vllm.ai) runs with --privileged --ipc=host:
+#     VLLM_VERSION=0.33.0 VLLM_CONTAINER_NAME=vllm033 \
+#         VLLM_RUN_ARGS="--privileged --ipc=host" ./scripts/docker-vllm.sh
 #   * An --ipc flag replaces --shm-size=16g: a container in the host's IPC
 #     namespace uses the host's /dev/shm, and podman refuses --shm-size there.
 #   * --privileged exposes every GPU of the host whatever VLLM_GPUS selects, so
 #     give it only to a container meant to have all of them.
-#   * podman caps a container at 2048 processes and threads unless told
-#     otherwise; docker sets no cap. A TP=8 engine's workers, their threads and
-#     any JIT build all count against it.
+#   * Under podman add --pids-limit=-1: podman caps a container at 2048
+#     processes and threads unless told otherwise; docker sets no cap. A TP=8
+#     engine's workers, their threads and any JIT build all count against it.
 RUN_EXTRA_ARGS=()
 SHM_ARGS=(--shm-size=16g)
 if [ -n "${VLLM_RUN_ARGS:-}" ]; then

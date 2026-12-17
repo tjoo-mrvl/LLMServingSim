@@ -163,11 +163,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   replaces the GPU flags for hosts that expose GPUs another way, and
   `VLLM_DRY_RUN=1` prints the command, with the token redacted, instead of running
   it. The Docker command line is unchanged. GPU access under podman depends on the
-  host's CDI specification and needs a GPU host to check. `VLLM_RUN_ARGS` adds run
-  flags as given, for a container that must start the way a vLLM recipe starts its
-  own: Beam's H200 recipe runs with `--privileged --ipc=host`, plus
-  `--pids-limit=-1` under podman, whose default cap is 2048 processes and threads.
-  Any `--ipc` flag replaces `--shm-size=16g`, which podman refuses beside it. See
+  host's CDI specification and needs a GPU host to check. See
   [Installation → vLLM](https://llmservingsim.ai/docs/getting-started/installation/vllm#using-podman-instead-of-docker).
 
 - vLLM 0.33.0 is available as a second GPU environment, for models that only
@@ -191,6 +187,16 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   DP>1 native MoE components, the fused-router live MoE adapter, the gated
   DeltaNet/KDA warm-up check and FlashInfer's Hopper sparse-MLA cache still need
   0.31.0, and other catalogs and backends are unchecked on 0.33. See
+  [Installation → vLLM → Choosing the vLLM version](https://llmservingsim.ai/docs/getting-started/installation/vllm#choosing-the-vllm-version).
+
+- `VLLM_RUN_ARGS` adds flags to the `scripts/docker-vllm.sh` run command as
+  given, for a container that must start the way a vLLM recipe starts its own.
+  Beam's H200 recipe runs with `--privileged --ipc=host`, so its container
+  starts with `VLLM_RUN_ARGS="--privileged --ipc=host"` beside
+  `VLLM_VERSION=0.33.0`. Any `--ipc` flag replaces `--shm-size=16g`, since the
+  container then uses the host's `/dev/shm`. Under podman, also add
+  `--pids-limit=-1`: podman caps a container at 2048 processes and threads,
+  which Docker does not. See
   [Installation → vLLM → Choosing the vLLM version](https://llmservingsim.ai/docs/getting-started/installation/vllm#choosing-the-vllm-version).
 
 - `bench run` and `bench serve` record each GPU's memory accounting from vLLM

@@ -122,21 +122,10 @@ CONTAINER_ENGINE=podman VLLM_GPU_ARGS='--device nvidia.com/gpu=GPU-<uuid>' \
     ./scripts/docker-vllm.sh
 ```
 
-`VLLM_RUN_ARGS` adds flags to the run command as given, for a container that
-must start the way a vLLM recipe starts its own. Beam's H200 recipe runs with
-`--privileged --ipc=host`. Under podman, also lift its default cap of 2048
-processes and threads per container, which Docker does not set: a TP=8
+Under podman, add `--pids-limit=-1` to a recipe's `VLLM_RUN_ARGS` (see
+[Choosing the vLLM version](#choosing-the-vllm-version)): podman caps a
+container at 2048 processes and threads, which Docker does not, and a TP=8
 engine's workers, their threads and any kernel build all count against it.
-
-```bash
-CONTAINER_ENGINE=podman VLLM_VERSION=0.33.0 VLLM_CONTAINER_NAME=vllm033 \
-    VLLM_RUN_ARGS="--privileged --ipc=host --pids-limit=-1" ./scripts/docker-vllm.sh
-```
-
-Any `--ipc` flag replaces the script's `--shm-size=16g`, since the container
-then uses the host's `/dev/shm` and podman refuses the two together.
-`--privileged` exposes every GPU on the host whatever `VLLM_GPUS` selects, so
-give it only to a container meant to have all of them.
 
 `VLLM_DRY_RUN=1` prints the command a given setting produces, with the token
 redacted, instead of running it. GPU access itself can only be checked on a
@@ -264,6 +253,21 @@ docker start -ai vllm033    # re-attach later
 VLLM_VERSION=0.33.0 VLLM_VENV=.venv-vllm033 ./scripts/install-vllm.sh
 source .venv-vllm033/bin/activate
 ```
+
+`VLLM_RUN_ARGS` adds flags to the run command as given, for a container that
+must start the way a vLLM recipe starts its own. Beam's H200 recipe runs with
+`--privileged --ipc=host`:
+
+```bash
+VLLM_VERSION=0.33.0 VLLM_CONTAINER_NAME=vllm033 \
+    VLLM_RUN_ARGS="--privileged --ipc=host" ./scripts/docker-vllm.sh
+```
+
+Any `--ipc` flag replaces the script's `--shm-size=16g`, since the container
+then uses the host's `/dev/shm`. `--privileged` exposes every GPU on the host
+whatever `VLLM_GPUS` selects, so give it only to a container meant to have all
+of them. Under podman, also add `--pids-limit=-1`; see
+[Using podman instead of Docker](#using-podman-instead-of-docker).
 
 The profiler, `bench run` and `bench serve` use the same code on both versions.
 They check which vLLM interface is present, not the version number. Four paths still use
